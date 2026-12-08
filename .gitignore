@@ -1,6 +1,49 @@
-.vscode/
-*.swp
-*~
-.DS_Store
+# ROS 2 / colcon build artifacts
+build/
+install/
+log/
+
+# Python
 __pycache__/
+*.pyc
+*.pyo
 *.py[cod]
+*.egg-info/
+.pytest_cache/
+venv/
+.venv/
+
+# C++ build leftovers
+*.o
+*.so
+*.a
+CMakeCache.txt
+CMakeFiles/
+
+# VS Code (personal settings)
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+
+# Gazebo / simulation logs
+*.log
+.gz/
+.gazebo/
+
+# ROS bags (large recordings)
+*.db3
+*.mcap
+rosbag2_*/
+
+# OS and editor junk
+.DS_Store
+Thumbs.db
+*~
+*.swp
+
+# Secrets (never commit these)
+.env
+*.pem
+*.key
