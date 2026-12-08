@@ -1,0 +1,411 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <world name="bosporus_south_entrance">
+
+    <!-- Physics & simulation settings (optimized for large maritime scenes) -->
+    <physics name="1ms" type="ignored">
+      <max_step_size>0.01</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <!-- Standard Gazebo Harmonic system plugins -->
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+
+    <!-- Scene & lighting configuration -->
+    <scene>
+      <ambient>0.6 0.6 0.65 1.0</ambient>
+      <background>0.75 0.85 0.95 1.0</background>
+      <shadows>true</shadows>
+      <grid>false</grid>
+    </scene>
+
+    <!-- GUI & camera clipping (far = 60,000 m so the entire map remains visible) -->
+    <gui fullscreen="0">
+      <plugin filename="MinimalScene" name="3D View">
+        <gz-gui>
+          <title>3D View</title>
+          <property type="bool" key="showTitleBar">false</property>
+          <property type="string" key="state">docked</property>
+        </gz-gui>
+        <engine>ogre2</engine>
+        <scene>scene</scene>
+        <ambient_light>0.5 0.5 0.5</ambient_light>
+        <background_color>0.75 0.85 0.95</background_color>
+        <!-- Initial camera high above the Sea of Marmara looking north into the Bosporus -->
+        <camera_pose>1500 -10500 5500 0 0.52 1.50</camera_pose>
+        <camera_clip>
+          <near>1.0</near>
+          <far>60000.0</far>
+        </camera_clip>
+      </plugin>
+      <plugin filename="EntityContextMenuPlugin" name="Entity context menu"/>
+      <plugin filename="GzSceneManager" name="Scene Manager"/>
+      <plugin filename="InteractiveViewControl" name="Interactive view control"/>
+      <plugin filename="CameraTracking" name="Camera Tracking"/>
+      <plugin filename="WorldControl" name="World control"/>
+      <plugin filename="WorldStats" name="World stats"/>
+    </gui>
+
+    <!-- Directional sunlight -->
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 5000 0 0 0</pose>
+      <diffuse>0.9 0.9 0.85 1</diffuse>
+      <specular>0.3 0.3 0.3 1</specular>
+      <direction>-0.4 0.3 -0.85</direction>
+    </light>
+
+    <!-- ===================================================================== -->
+    <!-- 1. WATER SURFACE (Terminates at Y = 5800 m at the First Bridge)       -->
+    <!--    Map bounds: X in [-14000, +16000] (30 km), Y in [-14200, +5800]    -->
+    <!-- ===================================================================== -->
+    <model name="sea_surface">
+      <static>true</static>
+      <pose>1000 -4200 0 0 0 0</pose>
+      <link name="water_link">
+        <collision name="water_collision">
+          <geometry>
+            <box>
+              <size>30000 20000 0.2</size>
+            </box>
+          </geometry>
+          <surface>
+            <friction>
+              <ode>
+                <mu>0.01</mu>
+                <mu2>0.01</mu2>
+              </ode>
+            </friction>
+          </surface>
+        </collision>
+        <visual name="water_visual">
+          <geometry>
+            <box>
+              <size>30000 20000 0.2</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.04 0.28 0.48 1</ambient>
+            <diffuse>0.06 0.38 0.62 1</diffuse>
+            <specular>0.2 0.3 0.4 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- ===================================================================== -->
+    <!-- 2. EUROPEAN SIDE SOUTH (Bakırköy -> Yenikapı -> Sarayburnu)           -->
+    <!-- ===================================================================== -->
+    <model name="europe_south_fatih">
+      <static>true</static>
+      <link name="land_link">
+
+        <!-- Historic Peninsula / Fatih up to Sarayburnu -->
+        <collision name="fatih_core_col">
+          <pose>-2400 -450 5 0 0 0.06</pose>
+          <geometry><box><size>4400 1700 10</size></box></geometry>
+        </collision>
+        <visual name="fatih_core_vis">
+          <pose>-2400 -450 5 0 0 0.06</pose>
+          <geometry><box><size>4400 1700 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+        <visual name="fatih_shore_vis">
+          <pose>-2400 -450 1.0 0 0 0.06</pose>
+          <geometry><box><size>4460 1760 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Coastal section Yenikapı / Zeytinburnu -->
+        <collision name="zeytinburnu_col">
+          <pose>-6200 -1800 5 0 0 0.30</pose>
+          <geometry><box><size>5200 2800 10</size></box></geometry>
+        </collision>
+        <visual name="zeytinburnu_vis">
+          <pose>-6200 -1800 5 0 0 0.30</pose>
+          <geometry><box><size>5200 2800 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+        <visual name="zeytinburnu_shore_vis">
+          <pose>-6200 -1800 1.0 0 0 0.30</pose>
+          <geometry><box><size>5260 2860 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Coastal section Bakırköy / Ataköy extending all the way to the western map edge (X = -14000) -->
+        <collision name="bakirkoy_west_edge_col">
+          <pose>-10800 -3100 5 0 0 0.08</pose>
+          <geometry><box><size>6600 3400 10</size></box></geometry>
+        </collision>
+        <visual name="bakirkoy_west_edge_vis">
+          <pose>-10800 -3100 5 0 0 0.08</pose>
+          <geometry><box><size>6600 3400 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+        <visual name="bakirkoy_west_edge_shore_vis">
+          <pose>-10800 -3100 1.0 0 0 0.08</pose>
+          <geometry><box><size>6640 3460 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Continuous western European hinterland up to X = -14000 (eliminates background water) -->
+        <collision name="europe_west_hinterland_col">
+          <pose>-9200 1600 5 0 0 0</pose>
+          <geometry><box><size>9600 8400 10</size></box></geometry>
+        </collision>
+        <visual name="europe_west_hinterland_vis">
+          <pose>-9200 1600 5 0 0 0</pose>
+          <geometry><box><size>9600 8400 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+
+      </link>
+    </model>
+
+    <!-- ===================================================================== -->
+    <!-- 3. EUROPEAN SIDE NORTH (Karaköy -> Kabataş -> Ortaköy / First Bridge) -->
+    <!--    Allows a straight navigable corridor along the Bosporus channel    -->
+    <!-- ===================================================================== -->
+    <model name="europe_north_beyoglu_ortakoy">
+      <static>true</static>
+      <link name="land_link">
+
+        <!-- Karaköy / Galata (northern shore of the Golden Horn) -->
+        <collision name="karakoy_col">
+          <pose>-1700 2000 5 0 0 -0.25</pose>
+          <geometry><box><size>3800 1700 10</size></box></geometry>
+        </collision>
+        <visual name="karakoy_vis">
+          <pose>-1700 2000 5 0 0 -0.25</pose>
+          <geometry><box><size>3800 1700 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+        <visual name="karakoy_shore_vis">
+          <pose>-1700 2000 1.0 0 0 -0.25</pose>
+          <geometry><box><size>3860 1760 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Kabataş -> Beşiktaş -> Ortaköy (straightened channel shoreline up to Y = 5800) -->
+        <collision name="kabatas_ortakoy_col">
+          <pose>-750 3850 5 0 0 1.32</pose>
+          <geometry><box><size>4200 2400 10</size></box></geometry>
+        </collision>
+        <visual name="kabatas_ortakoy_vis">
+          <pose>-750 3850 5 0 0 1.32</pose>
+          <geometry><box><size>4200 2400 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+        <visual name="kabatas_ortakoy_shore_vis">
+          <pose>-750 3850 1.0 0 0 1.32</pose>
+          <geometry><box><size>4260 2460 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Continuous northwestern European hinterland up to X = -14000 and Y = 5800 -->
+        <collision name="europe_nw_hinterland_col">
+          <pose>-7200 3900 5 0 0 0</pose>
+          <geometry><box><size>13600 3800 10</size></box></geometry>
+        </collision>
+        <visual name="europe_nw_hinterland_vis">
+          <pose>-7200 3900 5 0 0 0</pose>
+          <geometry><box><size>13600 3800 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+
+      </link>
+    </model>
+
+    <!-- ===================================================================== -->
+    <!-- 4. ANATOLIAN SIDE (Beylerbeyi -> Üsküdar -> Kadıköy -> Maltepe)       -->
+    <!--    Extends cleanly to the northern (Y = 5800) & eastern (X = 16000)   -->
+    <!-- ===================================================================== -->
+    <model name="anatolia_uskudar_kadikoy">
+      <static>true</static>
+      <link name="land_link">
+
+        <!-- Üsküdar -> Kuzguncuk -> Beylerbeyi (straightened eastern channel wall up to Y = 5800) -->
+        <collision name="uskudar_beylerbeyi_col">
+          <pose>3150 3900 5 0 0 1.32</pose>
+          <geometry><box><size>4500 2400 10</size></box></geometry>
+        </collision>
+        <visual name="uskudar_beylerbeyi_vis">
+          <pose>3150 3900 5 0 0 1.32</pose>
+          <geometry><box><size>4500 2400 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+        <visual name="uskudar_beylerbeyi_shore_vis">
+          <pose>3150 3900 1.0 0 0 1.32</pose>
+          <geometry><box><size>4560 2460 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Harem / Haydarpaşa (funnel transition into the Sea of Marmara) -->
+        <collision name="harem_col">
+          <pose>3100 600 5 0 0 1.48</pose>
+          <geometry><box><size>3400 2200 10</size></box></geometry>
+        </collision>
+        <visual name="harem_vis">
+          <pose>3100 600 5 0 0 1.48</pose>
+          <geometry><box><size>3400 2200 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+        <visual name="harem_shore_vis">
+          <pose>3100 600 1.0 0 0 1.48</pose>
+          <geometry><box><size>3460 2260 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Kadıköy / Moda peninsula -->
+        <collision name="kadikoy_moda_col">
+          <pose>4200 -2200 5 0 0 -0.45</pose>
+          <geometry><box><size>3600 2600 10</size></box></geometry>
+        </collision>
+        <visual name="kadikoy_moda_vis">
+          <pose>4200 -2200 5 0 0 -0.45</pose>
+          <geometry><box><size>3600 2600 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+        <visual name="kadikoy_moda_shore_vis">
+          <pose>4200 -2200 1.0 0 0 -0.45</pose>
+          <geometry><box><size>3660 2660 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Coastline Fenerbahçe -> Bostancı -> Maltepe extending to eastern map edge (X = 16000) -->
+        <collision name="bostanci_east_edge_col">
+          <pose>10500 -5400 5 0 0 -0.42</pose>
+          <geometry><box><size>12500 3600 10</size></box></geometry>
+        </collision>
+        <visual name="bostanci_east_edge_vis">
+          <pose>10500 -5400 5 0 0 -0.42</pose>
+          <geometry><box><size>12500 3600 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+        <visual name="bostanci_east_edge_shore_vis">
+          <pose>10500 -5400 1.0 0 0 -0.42</pose>
+          <geometry><box><size>12540 3660 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Continuous Anatolian hinterland up to X = 16000 and Y = 5800 -->
+        <collision name="anatolia_hinterland_col">
+          <pose>9600 100 5 0 0 0</pose>
+          <geometry><box><size>12800 11400 10</size></box></geometry>
+        </collision>
+        <visual name="anatolia_hinterland_vis">
+          <pose>9600 100 5 0 0 0</pose>
+          <geometry><box><size>12800 11400 10</size></box></geometry>
+          <material><ambient>0.22 0.38 0.18 1</ambient><diffuse>0.28 0.48 0.22 1</diffuse></material>
+        </visual>
+
+      </link>
+    </model>
+
+    <!-- ===================================================================== -->
+    <!-- 5. SYMBOLIC FIRST BOSPORUS BRIDGE (Visual only, no collision)         -->
+    <!--    Marks the northern end of the simulated channel (Ortaköy-Beylerbeyi)-->
+    <!-- ===================================================================== -->
+    <model name="first_bosporus_bridge">
+      <static>true</static>
+      <pose>1350 5650 0 0 0 -0.25</pose>
+      <link name="bridge_link">
+        <!-- Bridge deck (64 m clearance above water) -->
+        <visual name="bridge_deck">
+          <pose>0 0 64 0 0 0</pose>
+          <geometry><box><size>1650 34 4</size></box></geometry>
+          <material><ambient>0.75 0.75 0.78 1</ambient><diffuse>0.85 0.85 0.88 1</diffuse></material>
+        </visual>
+        <!-- European tower (Ortaköy side) -->
+        <visual name="tower_europe">
+          <pose>-560 0 82 0 0 0</pose>
+          <geometry><box><size>18 38 164</size></box></geometry>
+          <material><ambient>0.7 0.7 0.72 1</ambient><diffuse>0.8 0.8 0.82 1</diffuse></material>
+        </visual>
+        <!-- Asian tower (Beylerbeyi side) -->
+        <visual name="tower_asia">
+          <pose>560 0 82 0 0 0</pose>
+          <geometry><box><size>18 38 164</size></box></geometry>
+          <material><ambient>0.7 0.7 0.72 1</ambient><diffuse>0.8 0.8 0.82 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- ===================================================================== -->
+    <!-- 6. PRINCES' ISLANDS (Kınalıada, Burgazada, Heybeliada, Büyükada)      -->
+    <!-- ===================================================================== -->
+    <model name="princes_islands">
+      <static>true</static>
+      <link name="islands_link">
+
+        <!-- Kınalıada -->
+        <collision name="kinaliada_col">
+          <pose>6500 -7200 5 0 0 0.2</pose>
+          <geometry><box><size>1100 800 10</size></box></geometry>
+        </collision>
+        <visual name="kinaliada_vis">
+          <pose>6500 -7200 5 0 0 0.2</pose>
+          <geometry><box><size>1100 800 10</size></box></geometry>
+          <material><ambient>0.25 0.40 0.20 1</ambient><diffuse>0.32 0.50 0.24 1</diffuse></material>
+        </visual>
+        <visual name="kinaliada_shore_vis">
+          <pose>6500 -7200 1.0 0 0 0.2</pose>
+          <geometry><box><size>1160 860 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Burgazada -->
+        <collision name="burgazada_col">
+          <pose>8200 -8100 5 0 0 -0.15</pose>
+          <geometry><box><size>1300 1100 10</size></box></geometry>
+        </collision>
+        <visual name="burgazada_vis">
+          <pose>8200 -8100 5 0 0 -0.15</pose>
+          <geometry><box><size>1300 1100 10</size></box></geometry>
+          <material><ambient>0.25 0.40 0.20 1</ambient><diffuse>0.32 0.50 0.24 1</diffuse></material>
+        </visual>
+        <visual name="burgazada_shore_vis">
+          <pose>8200 -8100 1.0 0 0 -0.15</pose>
+          <geometry><box><size>1360 1160 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Heybeliada -->
+        <collision name="heybeliada_col">
+          <pose>10100 -8900 5 0 0 0.4</pose>
+          <geometry><box><size>1700 1000 10</size></box></geometry>
+        </collision>
+        <visual name="heybeliada_vis">
+          <pose>10100 -8900 5 0 0 0.4</pose>
+          <geometry><box><size>1700 1000 10</size></box></geometry>
+          <material><ambient>0.25 0.40 0.20 1</ambient><diffuse>0.32 0.50 0.24 1</diffuse></material>
+        </visual>
+        <visual name="heybeliada_shore_vis">
+          <pose>10100 -8900 1.0 0 0 0.4</pose>
+          <geometry><box><size>1760 1060 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+        <!-- Büyükada -->
+        <collision name="buyukada_col">
+          <pose>12300 -10200 5 0 0 1.1</pose>
+          <geometry><box><size>3400 1500 10</size></box></geometry>
+        </collision>
+        <visual name="buyukada_vis">
+          <pose>12300 -10200 5 0 0 1.1</pose>
+          <geometry><box><size>3400 1500 10</size></box></geometry>
+          <material><ambient>0.25 0.40 0.20 1</ambient><diffuse>0.32 0.50 0.24 1</diffuse></material>
+        </visual>
+        <visual name="buyukada_shore_vis">
+          <pose>12300 -10200 1.0 0 0 1.1</pose>
+          <geometry><box><size>3460 1560 2.0</size></box></geometry>
+          <material><ambient>0.65 0.58 0.42 1</ambient><diffuse>0.76 0.68 0.50 1</diffuse></material>
+        </visual>
+
+      </link>
+    </model>
+
+  </world>
+</sdf>
