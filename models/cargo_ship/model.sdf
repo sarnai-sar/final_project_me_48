@@ -1,66 +1,30 @@
 <?xml version="1.0" ?>
 <sdf version="1.9">
   <model name="cargo_ship">
-    <!-- Static must be false so the ship can move -->
-    <static>false</static>
+    <!-- Kinematic mode: moves cleanly via VelocityControl without heavy physics solver load -->
+    <static>true</static>
 
     <link name="base_link">
-      <!-- Realistic mass and inertia for a ~200m container vessel -->
-      <inertial>
-        <mass>25000000.0</mass>
-        <inertia>
-          <ixx>2.5e9</ixx>
-          <ixy>0</ixy>
-          <ixz>0</ixz>
-          <iyy>8.5e10</iyy>
-          <iyz>0</iyz>
-          <izz>8.5e10</izz>
-        </inertia>
-      </inertial>
-
-  
-
       <!-- =============================================================== -->
-      <!-- COLLISIONS (Simple boxes for fast physics & clean side docking) -->
+      <!-- COLLISIONS (Kept active so pilot boat sensors/fenders detect hull) -->
       <!-- =============================================================== -->
-
-      <!-- Main hull collision (175m long, 32m wide, 14m high above water) -->
       <collision name="hull_main_col">
         <pose>-12.5 0 7.0 0 0 0</pose>
         <geometry>
           <box><size>175.0 32.0 14.0</size></box>
         </geometry>
-        <surface>
-          <friction>
-            <ode>
-              <mu>0.001</mu>
-              <mu2>0.001</mu2>
-            </ode>
-          </friction>
-        </surface>
       </collision>
 
-      <!-- Tapered bow collision (rotated 45 deg to form a pointed bow) -->
       <collision name="hull_bow_col">
         <pose>75.0 0 7.0 0 0 0.7854</pose>
         <geometry>
           <box><size>22.6 22.6 14.0</size></box>
         </geometry>
-        <surface>
-          <friction>
-            <ode>
-              <mu>0.001</mu>
-              <mu2>0.001</mu2>
-            </ode>
-          </friction>
-        </surface>
       </collision>
 
       <!-- =============================================================== -->
-      <!-- VISUALS (Block-built hull, bridge, funnel, and container stacks) -->
+      <!-- VISUALS (Hull, bridge, funnel, container stacks & boarding zone) -->
       <!-- =============================================================== -->
-
-      <!-- Lower red waterline hull -->
       <visual name="hull_waterline_vis">
         <pose>-12.5 0 1.5 0 0 0</pose>
         <geometry><box><size>175.0 32.0 3.0</size></box></geometry>
@@ -78,7 +42,6 @@
         </material>
       </visual>
 
-      <!-- Upper dark-blue/black freeboard hull -->
       <visual name="hull_upper_vis">
         <pose>-12.5 0 8.5 0 0 0</pose>
         <geometry><box><size>175.0 32.0 11.0</size></box></geometry>
@@ -96,7 +59,6 @@
         </material>
       </visual>
 
-      <!-- Superstructure / Accommodation block & Bridge (stern) -->
       <visual name="superstructure_vis">
         <pose>-72.0 0 21.0 0 0 0</pose>
         <geometry><box><size>16.0 26.0 14.0</size></box></geometry>
@@ -113,7 +75,6 @@
           <diffuse>0.95 0.95 0.95 1</diffuse>
         </material>
       </visual>
-      <!-- Funnel (exhaust stack) -->
       <visual name="funnel_vis">
         <pose>-84.0 0 22.0 0 0 0</pose>
         <geometry><box><size>6.0 5.0 10.0</size></box></geometry>
@@ -123,7 +84,6 @@
         </material>
       </visual>
 
-      <!-- Container Stack 1 (Forward - Blue) -->
       <visual name="containers_fwd_vis">
         <pose>42.0 0 18.5 0 0 0</pose>
         <geometry><box><size>38.0 28.0 9.0</size></box></geometry>
@@ -132,8 +92,6 @@
           <diffuse>0.18 0.48 0.82 1</diffuse>
         </material>
       </visual>
-
-      <!-- Container Stack 2 (Mid-Forward - Rust Red) -->
       <visual name="containers_mid_fwd_vis">
         <pose>0.0 0 19.5 0 0 0</pose>
         <geometry><box><size>40.0 28.0 11.0</size></box></geometry>
@@ -142,8 +100,6 @@
           <diffuse>0.78 0.24 0.20 1</diffuse>
         </material>
       </visual>
-
-      <!-- Container Stack 3 (Mid-Aft - Green) -->
       <visual name="containers_mid_aft_vis">
         <pose>-42.0 0 19.0 0 0 0</pose>
         <geometry><box><size>38.0 28.0 10.0</size></box></geometry>
@@ -153,7 +109,7 @@
         </material>
       </visual>
 
-      <!-- Visual Pilot Boarding Area Markers on Port & Starboard Sides (Yellow) -->
+      <!-- Visual Pilot Boarding Area Markers (Yellow) -->
       <visual name="boarding_zone_port_vis">
         <pose>-15.0 16.05 9.0 0 0 0</pose>
         <geometry><box><size>16.0 0.2 5.0</size></box></geometry>
@@ -172,27 +128,8 @@
       </visual>
     </link>
 
-    <!-- ================================================================= -->
-    <!-- PLUGINS: Direct Velocity Control & Odometry Publishing            -->
-    <!-- ================================================================= -->
+    <!-- REQUIRED for movement: automatically listens on /model/<spawn_name>/cmd_vel -->
     <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl">
-      <topic>/model/cargo_ship/cmd_vel</topic>
     </plugin>
-
-    <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
-      <odom_frame>odom</odom_frame>
-      <robot_base_frame>base_link</robot_base_frame>
-      <odom_topic>/model/cargo_ship/odometry</odom_topic>
-      <odom_publish_frequency>20</odom_publish_frequency>
-    </plugin>
-
-    <plugin
-    filename="gz-sim-velocity-control-system"
-    name="gz::sim::systems::VelocityControl">
-    <!-- constant velocity in m/s along the model's x axis, applied from the start -->
-    <initial_linear>50.0 0 0</initial_linear>
-    <initial_angular>0 0 0</initial_angular>
-    </plugin>
-
   </model>
 </sdf>
