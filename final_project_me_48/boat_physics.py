@@ -16,8 +16,10 @@ class BoatPhysicsNode(Node):
         self.declare_parameter('K_nomoto', 1.6) # Gain for Nomoto model
         self.declare_parameter('T_throttle', 1.0) # Time constant for throttle response
         self.declare_parameter('time_step', 0.05) # Time step for physics update
+
         self.declare_parameter('cmd_topic', 'boat_cmd')
         self.declare_parameter('gazebo_topic', 'cmd_vel')
+        self.declare_parameter('sim_speedup_factor', 10) # Factor for speeding up the simulated physics
 
         # Retrieve parameters
         self.boat_length = self.get_parameter('boat_length').value
@@ -25,8 +27,10 @@ class BoatPhysicsNode(Node):
         self.K_nomoto = self.get_parameter('K_nomoto').value
         self.T_throttle = self.get_parameter('T_throttle').value
         self.dt = self.get_parameter('time_step').value
+        
         cmd_topic = self.get_parameter('cmd_topic').value
         gazebo_topic = self.get_parameter('gazebo_topic').value
+        self.sim_speedup_factor = self.get_parameter('sim_speedup_factor').value
 
         # Subscriber to receive commands for the boat
         self.command_subscription = self.create_subscription(
@@ -61,15 +65,15 @@ class BoatPhysicsNode(Node):
         current_K_nomoto = self.K_nomoto * self.current_velocity / self.boat_length
 
         # Update yaw rate and velocity with Euler integration
-        yaw_rate = self.current_yaw_rate + self.dt * 1/current_T_nomoto * (current_K_nomoto * self.current_ruder_angle - self.current_yaw_rate)
-        velocity = self.current_velocity + self.dt * 1/self.T_throttle * (self.current_throttle - self.current_velocity)
+        yaw_rate = self.current_yaw_rate + self.sim_speedup_factor * self.dt * 1/current_T_nomoto * (current_K_nomoto * self.current_ruder_angle - self.current_yaw_rate)
+        velocity = self.current_velocity + self.sim_speedup_factor * self.dt * 1/self.T_throttle * (self.current_throttle - self.current_velocity)
 
         # Add noise to the yaw rate and velocity to simulate disturbances
         yaw_disturbance_std = math.radians(0.15)  
         vel_disturbance_std = 0.05
 
-        yaw_noise = math.sqrt(self.dt) * random.gauss(0, yaw_disturbance_std)
-        vel_noise = math.sqrt(self.dt) * random.gauss(0, vel_disturbance_std)
+        yaw_noise = math.sqrt(self.sim_speedup_factor * self.dt) * random.gauss(0, yaw_disturbance_std)
+        vel_noise = math.sqrt(self.sim_speedup_factor * self.dt) * random.gauss(0, vel_disturbance_std)
 
         self.current_yaw_rate = yaw_rate + yaw_noise
         self.current_velocity = velocity + vel_noise
