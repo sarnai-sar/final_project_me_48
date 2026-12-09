@@ -16,6 +16,8 @@ class BoatPhysicsNode(Node):
         self.declare_parameter('K_nomoto', 1.6) # Gain for Nomoto model
         self.declare_parameter('T_throttle', 1.0) # Time constant for throttle response
         self.declare_parameter('time_step', 0.05) # Time step for physics update
+        self.declare_parameter('cmd_topic', 'boat_cmd')
+        self.declare_parameter('gazebo_topic', 'cmd_vel')
 
         # Retrieve parameters
         self.boat_length = self.get_parameter('boat_length').value
@@ -23,11 +25,13 @@ class BoatPhysicsNode(Node):
         self.K_nomoto = self.get_parameter('K_nomoto').value
         self.T_throttle = self.get_parameter('T_throttle').value
         self.dt = self.get_parameter('time_step').value
+        cmd_topic = self.get_parameter('cmd_topic').value
+        gazebo_topic = self.get_parameter('gazebo_topic').value
 
         # Subscriber to receive commands for the boat
         self.command_subscription = self.create_subscription(
             Twist,
-            'boat_cmd',
+            cmd_topic,
             self.cmd_callback,
             10
         )
