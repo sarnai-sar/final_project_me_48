@@ -8,6 +8,7 @@ import os
 
 import random
 import math
+import numbers
 
 
 class BoatPhysicsNode(Node):
@@ -32,7 +33,6 @@ class BoatPhysicsNode(Node):
         self.declare_parameter('time_step', 0.05) # Time step for physics update
 
         self.declare_parameter('cmd_topic', 'boat_cmd')
-        self.declare_parameter('gazebo_topic', 'cmd_vel')
         self.declare_parameter('gazebo_topic', '')
         self.declare_parameter('sim_speedup_factor', 10.0) # Factor for speeding up the simulated physics
 
@@ -51,6 +51,23 @@ class BoatPhysicsNode(Node):
         if not gazebo_topic:
             gazebo_topic = f'/model/{self.boat_name}/cmd_vel'
         self.sim_speedup_factor = self.get_parameter('sim_speedup_factor').value
+
+        self.boat_length = self._validated_positive_parameter(
+            'boat_length', self.boat_length)
+        self.T_nomoto = self._validated_positive_parameter(
+            'T_nomoto', self.T_nomoto)
+        self.T_throttle = self._validated_positive_parameter(
+            'T_throttle', self.T_throttle)
+        self.dt = self._validated_positive_parameter(
+            'time_step', self.dt)
+        self.sim_speedup_factor = self._validated_positive_parameter(
+            'sim_speedup_factor', self.sim_speedup_factor)
+
+        if not isinstance(self.K_nomoto, numbers.Real) or not math.isfinite(
+                float(self.K_nomoto)):
+            raise ValueError(
+                'Parameter K_nomoto must be a finite number')
+        self.K_nomoto = float(self.K_nomoto)
 
         # Subscriber to receive commands for the boat
         self.command_subscription = self.create_subscription(
@@ -80,8 +97,18 @@ class BoatPhysicsNode(Node):
         self.timer = self.create_timer(self.dt, self.update_physics)
 
         self.get_logger().info(
-            f'BoatPhysicsNode gestartet (L={self.boat_length}m, T={self.T_nomoto}, K={self.K_nomoto})'
+            f'BoatPhysicsNode started: '
+            f'(L={self.boat_length}m, T={self.T_nomoto}, K={self.K_nomoto}, '
+            f'Faktor={self.sim_speedup_factor})'
         )
+
+    def _validated_positive_parameter(self, name, value):
+        if (not isinstance(value, numbers.Real)
+                or not math.isfinite(float(value))
+                or float(value) <= 0.0):
+            raise ValueError(
+                f'Parameter {name} must be a finite number greater than zero')
+        return float(value)
 
     def spawn_boat(self):
         client = self.create_client(SpawnEntity, f'/world/{self.world_name}/create')
@@ -111,8 +138,14 @@ class BoatPhysicsNode(Node):
         current_K_nomoto = self.K_nomoto * self.current_velocity / self.boat_length
 
         # Update yaw rate and velocity with Euler integration
-        yaw_rate = self.current_yaw_rate + self.sim_speedup_factor * self.dt * 1/current_T_nomoto * (current_K_nomoto * self.current_ruder_angle - self.current_yaw_rate)
-        velocity = self.current_velocity + self.sim_speedup_factor * self.dt * 1/self.T_throttle * (self.current_throttle - self.current_velocity)
+        effective_dt = self.sim_speedup_factor * self.dt
+        yaw_rate = self.current_yaw_rate + effective_dt / current_T_nomoto * (
+            current_K_nomoto * self.current_ruder_angle
+            - self.current_yaw_rate
+        )
+        velocity = self.current_velocity + effective_dt / self.T_throttle * (
+            self.current_throttle - self.current_velocity
+        )
 
         # Add noise to the yaw rate and velocity to simulate disturbances
         yaw_disturbance_std = math.radians(0.15)  
@@ -136,8 +169,15 @@ class BoatPhysicsNode(Node):
 
 
     def cmd_callback(self, msg: Twist):
-        self.current_ruder_angle = msg.angular.z
-        self.current_throttle = msg.linear.x
+        rudder_angle = float(msg.angular.z)
+        throttle = float(msg.linear.x)
+
+        if math.isfinite(rudder_angle) and math.isfinite(throttle):
+            self.current_ruder_angle = rudder_angle
+            self.current_throttle = throttle
+        else:
+            self.get_logger().warn(
+                'Ignoring command containing NaN or infinite values')
 
 def main(args=None):
     rclpy.init(args=args)
