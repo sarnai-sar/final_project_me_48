@@ -1,13 +1,11 @@
 <?xml version="1.0" ?>
 <sdf version="1.9">
   <model name="cargo_ship">
-    <!-- Kinematic mode: moves cleanly via VelocityControl without heavy physics solver load -->
+    <!-- Pure kinematic mode: moved directly via 25 Hz set_pose without physics solver load -->
     <static>true</static>
 
     <link name="base_link">
-      <!-- =============================================================== -->
-      <!-- COLLISIONS (Kept active so pilot boat sensors/fenders detect hull) -->
-      <!-- =============================================================== -->
+      <!-- Main hull collision (kept active so pilot boat sensors/fenders detect hull) -->
       <collision name="hull_main_col">
         <pose>-12.5 0 7.0 0 0 0</pose>
         <geometry>
@@ -15,6 +13,7 @@
         </geometry>
       </collision>
 
+      <!-- Tapered bow collision -->
       <collision name="hull_bow_col">
         <pose>75.0 0 7.0 0 0 0.7854</pose>
         <geometry>
@@ -22,9 +21,7 @@
         </geometry>
       </collision>
 
-      <!-- =============================================================== -->
-      <!-- VISUALS (Hull, bridge, funnel, container stacks & boarding zone) -->
-      <!-- =============================================================== -->
+      <!-- Lower red waterline hull -->
       <visual name="hull_waterline_vis">
         <pose>-12.5 0 1.5 0 0 0</pose>
         <geometry><box><size>175.0 32.0 3.0</size></box></geometry>
@@ -42,6 +39,7 @@
         </material>
       </visual>
 
+      <!-- Upper dark-blue/black freeboard hull -->
       <visual name="hull_upper_vis">
         <pose>-12.5 0 8.5 0 0 0</pose>
         <geometry><box><size>175.0 32.0 11.0</size></box></geometry>
@@ -59,6 +57,7 @@
         </material>
       </visual>
 
+      <!-- Superstructure & Bridge -->
       <visual name="superstructure_vis">
         <pose>-72.0 0 21.0 0 0 0</pose>
         <geometry><box><size>16.0 26.0 14.0</size></box></geometry>
@@ -84,6 +83,7 @@
         </material>
       </visual>
 
+      <!-- Container Stacks -->
       <visual name="containers_fwd_vis">
         <pose>42.0 0 18.5 0 0 0</pose>
         <geometry><box><size>38.0 28.0 9.0</size></box></geometry>
@@ -109,7 +109,7 @@
         </material>
       </visual>
 
-      <!-- Visual Pilot Boarding Area Markers (Yellow) -->
+      <!-- Pilot Boarding Zone Markers (Yellow) -->
       <visual name="boarding_zone_port_vis">
         <pose>-15.0 16.05 9.0 0 0 0</pose>
         <geometry><box><size>16.0 0.2 5.0</size></box></geometry>
@@ -127,9 +127,5 @@
         </material>
       </visual>
     </link>
-
-    <!-- REQUIRED for movement: automatically listens on /model/<spawn_name>/cmd_vel -->
-    <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl">
-    </plugin>
   </model>
 </sdf>
