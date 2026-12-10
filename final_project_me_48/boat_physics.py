@@ -2,6 +2,10 @@
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
+from ros_gz_interfaces.srv import SpawnEntity
+from ament_index_python.packages import get_package_share_directory
+import os
+
 import random
 import math
 
@@ -11,6 +15,16 @@ class BoatPhysicsNode(Node):
         super().__init__('boat_physics')
 
         # Declare parameters
+        self.declare_parameter('boat_name', 'boat')
+        self.declare_parameter('world_name', 'default')
+        default_sdf = os.path.join(
+                get_package_share_directory('final_project_me_48'),
+                'models', 'pilot_boat', 'model.sdf')
+        self.declare_parameter('sdf_path', default_sdf)
+        self.declare_parameter('spawn_x', 0.0)
+        self.declare_parameter('spawn_y', 0.0)
+        self.declare_parameter('spawn_yaw', 0.0)
+
         self.declare_parameter('boat_length', 8.0) # Length of the boat in meters
         self.declare_parameter('T_nomoto', 1.0) # Time constant for Nomoto model
         self.declare_parameter('K_nomoto', 1.6) # Gain for Nomoto model
@@ -19,9 +33,13 @@ class BoatPhysicsNode(Node):
 
         self.declare_parameter('cmd_topic', 'boat_cmd')
         self.declare_parameter('gazebo_topic', 'cmd_vel')
-        self.declare_parameter('sim_speedup_factor', 10) # Factor for speeding up the simulated physics
+        self.declare_parameter('gazebo_topic', '')
+        self.declare_parameter('sim_speedup_factor', 10.0) # Factor for speeding up the simulated physics
 
         # Retrieve parameters
+        self.boat_name = self.get_parameter('boat_name').value
+        self.world_name = self.get_parameter('world_name').value
+
         self.boat_length = self.get_parameter('boat_length').value
         self.T_nomoto = self.get_parameter('T_nomoto').value
         self.K_nomoto = self.get_parameter('K_nomoto').value
@@ -30,6 +48,8 @@ class BoatPhysicsNode(Node):
         
         cmd_topic = self.get_parameter('cmd_topic').value
         gazebo_topic = self.get_parameter('gazebo_topic').value
+        if not gazebo_topic:
+            gazebo_topic = f'/model/{self.boat_name}/cmd_vel'
         self.sim_speedup_factor = self.get_parameter('sim_speedup_factor').value
 
         # Subscriber to receive commands for the boat
@@ -52,11 +72,37 @@ class BoatPhysicsNode(Node):
         self.current_velocity = 0.0
         self.current_yaw_rate = 0.0
 
+        # Spawn the boat in Gazebo
+        if not self.spawn_boat():
+            self.get_logger().error('Spawning the boat failed')
+
+        # Set up a timer to update the physics at regular intervals    
         self.timer = self.create_timer(self.dt, self.update_physics)
 
         self.get_logger().info(
             f'BoatPhysicsNode gestartet (L={self.boat_length}m, T={self.T_nomoto}, K={self.K_nomoto})'
         )
+
+    def spawn_boat(self):
+        client = self.create_client(SpawnEntity, f'/world/{self.world_name}/create')
+        if not client.wait_for_service(timeout_sec=10.0):
+            self.get_logger().error('Spawn service not available (is the bridge running?)')
+            return False
+
+        yaw = self.get_parameter('spawn_yaw').value
+        req = SpawnEntity.Request()
+        req.entity_factory.name = self.boat_name
+        req.entity_factory.sdf_filename = self.get_parameter('sdf_path').value
+        req.entity_factory.pose.position.x = self.get_parameter('spawn_x').value
+        req.entity_factory.pose.position.y = self.get_parameter('spawn_y').value
+        req.entity_factory.pose.orientation.z = math.sin(yaw / 2.0)
+        req.entity_factory.pose.orientation.w = math.cos(yaw / 2.0)
+        req.entity_factory.allow_renaming = False
+
+        future = client.call_async(req)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=5.0)
+        result = future.result()
+        return result is not None and result.success
 
     
     def update_physics(self):
@@ -72,6 +118,9 @@ class BoatPhysicsNode(Node):
         yaw_disturbance_std = math.radians(0.15)  
         vel_disturbance_std = 0.05
 
+        disturbance_speed_factor = min(abs(self.current_velocity) / 1.0, 1.0) # Suppress noise at low speeds
+        yaw_disturbance_std *= disturbance_speed_factor
+
         yaw_noise = math.sqrt(self.sim_speedup_factor * self.dt) * random.gauss(0, yaw_disturbance_std)
         vel_noise = math.sqrt(self.sim_speedup_factor * self.dt) * random.gauss(0, vel_disturbance_std)
 
@@ -81,8 +130,8 @@ class BoatPhysicsNode(Node):
 
         # Publish the updated state to Gazebo
         output_msg = Twist()
-        output_msg.linear.x = float(self.current_velocity)
-        output_msg.angular.z = float(self.current_yaw_rate)
+        output_msg.linear.x = float(self.sim_speedup_factor * self.current_velocity)
+        output_msg.angular.z = float(self.sim_speedup_factor * self.current_yaw_rate)
         self.gazebo_publisher.publish(output_msg)
 
 
