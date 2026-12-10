@@ -9,6 +9,7 @@ import os
 import random
 import math
 import numbers
+import xml.etree.ElementTree as ET
 
 
 class BoatPhysicsNode(Node):
@@ -17,7 +18,7 @@ class BoatPhysicsNode(Node):
 
         # Declare parameters
         self.declare_parameter('boat_name', 'boat')
-        self.declare_parameter('world_name', 'default')
+        self.declare_parameter('world_name', 'bosporus_south_entrance')
         default_sdf = os.path.join(
                 get_package_share_directory('final_project_me_48'),
                 'models', 'pilot_boat', 'model.sdf')
@@ -50,6 +51,7 @@ class BoatPhysicsNode(Node):
         gazebo_topic = self.get_parameter('gazebo_topic').value
         if not gazebo_topic:
             gazebo_topic = f'/model/{self.boat_name}/cmd_vel'
+        self.gazebo_topic = gazebo_topic
         self.sim_speedup_factor = self.get_parameter('sim_speedup_factor').value
 
         self.boat_length = self._validated_positive_parameter(
@@ -119,7 +121,18 @@ class BoatPhysicsNode(Node):
         yaw = self.get_parameter('spawn_yaw').value
         req = SpawnEntity.Request()
         req.entity_factory.name = self.boat_name
-        req.entity_factory.sdf_filename = self.get_parameter('sdf_path').value
+        sdf_path = self.get_parameter('sdf_path').value
+        sdf_root = ET.parse(sdf_path).getroot()
+        velocity_plugin = next(
+            (plugin for plugin in sdf_root.iter('plugin')
+             if plugin.get('name') == 'gz::sim::systems::VelocityControl'),
+            None,
+        )
+        if velocity_plugin is None or velocity_plugin.find('topic') is None:
+            raise RuntimeError(
+                f'VelocityControl plugin/topic not found in SDF: {sdf_path}')
+        velocity_plugin.find('topic').text = self.gazebo_topic
+        req.entity_factory.sdf = ET.tostring(sdf_root, encoding='unicode')
         req.entity_factory.pose.position.x = self.get_parameter('spawn_x').value
         req.entity_factory.pose.position.y = self.get_parameter('spawn_y').value
         req.entity_factory.pose.orientation.z = math.sin(yaw / 2.0)
