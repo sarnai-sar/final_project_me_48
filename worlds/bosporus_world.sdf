@@ -407,5 +407,50 @@
       </link>
     </model>
 
+<!-- ===================================================================== -->
+    <!-- 7. KIYI EMNIYETI PILOT STATION (Anatolian Shore at X = 3200, Y = -4200)-->
+    <!-- ===================================================================== -->
+    <model name="kiyi_emniyeti_pilot_station">
+      <static>true</static>
+      <pose>3200 -4200 0 0 0 0</pose>
+      <link name="station_link">
+
+        <!-- Concrete pier anchored 30 m into shore (X > 3200) and extending 150 m west into water -->
+        <collision name="pier_col">
+          <pose>-60 0 1.5 0 0 0</pose>
+          <geometry><box><size>180 40 3.0</size></box></geometry>
+        </collision>
+        <visual name="pier_vis">
+          <pose>-60 0 1.5 0 0 0</pose>
+          <geometry><box><size>180 40 3.0</size></box></geometry>
+          <material>
+            <ambient>0.72 0.72 0.75 1</ambient>
+            <diffuse>0.85 0.85 0.88 1</diffuse>
+          </material>
+        </visual>
+
+        <!-- High-visibility orange/yellow berth marker on the water south of the pier -->
+        <visual name="berth_zone_vis">
+          <pose>-95 -55 0.12 0 0 0</pose>
+          <geometry><box><size>90 70 0.05</size></box></geometry>
+          <material>
+            <ambient>0.90 0.55 0.05 1</ambient>
+            <diffuse>1.00 0.65 0.05 1</diffuse>
+          </material>
+        </visual>
+
+        <!-- Pilot station tower / beacon at the western tip of the pier -->
+        <visual name="station_beacon_vis">
+          <pose>-135 0 15.0 0 0 0</pose>
+          <geometry><box><size>24 24 28.0</size></box></geometry>
+          <material>
+            <ambient>0.85 0.20 0.10 1</ambient>
+            <diffuse>0.95 0.28 0.12 1</diffuse>
+          </material>
+        </visual>
+
+      </link>
+    </model>
+
   </world>
 </sdf>
