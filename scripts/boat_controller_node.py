@@ -37,6 +37,10 @@ class BoatControllerNode(Node):
         self.declare_parameter('fleet_ids', ['pilot_boat_1', 'pilot_boat_2'])
         self.declare_parameter('max_cruise_speed_mps', 12.0)
         self.declare_parameter('max_rudder_rad', 0.6109)
+        self.declare_parameter('nomoto_K', 0.36)
+        self.declare_parameter('nomoto_T', 1.35)
+        self.declare_parameter('boat_length_m', 18.0)
+        self.declare_parameter('min_steering_speed_mps', 3.0)
         self.declare_parameter('kp_heading', 2.8)
         self.declare_parameter('kd_yaw', 0.70)
         self.declare_parameter('shore_clearance_m', SHORE_CLEARANCE_M)
@@ -44,6 +48,12 @@ class BoatControllerNode(Node):
         self.fleet_ids = list(self.get_parameter('fleet_ids').value)
         self.max_speed = float(self.get_parameter('max_cruise_speed_mps').value)
         self.max_rudder = float(self.get_parameter('max_rudder_rad').value)
+        self.nomoto_K = float(self.get_parameter('nomoto_K').value)
+        self.nomoto_T = max(0.05, float(self.get_parameter('nomoto_T').value))
+        self.boat_length = max(0.1, float(self.get_parameter('boat_length_m').value))
+        self.min_steering_speed = max(
+            0.1, float(self.get_parameter('min_steering_speed_mps').value)
+        )
         self.kp_yaw = float(self.get_parameter('kp_heading').value)
         self.kd_yaw = float(self.get_parameter('kd_yaw').value)
         self.shore_clearance_m = max(
@@ -97,15 +107,18 @@ class BoatControllerNode(Node):
         step = 0.1
         dt = step * time_scale
         surge_response = 1.0 - math.exp(-dt / 1.5)
-        yaw_response = 1.0 - math.exp(-dt / 1.35)
         for index in range(15):
             turn = wrap_angle(heading - yaw)
             command = throttle * max(0.0, math.cos(turn))
             rudder = clamp(self.kp_yaw * turn - self.kd_yaw * yaw_rate,
                            -self.max_rudder, self.max_rudder)
             speed += (command - speed) * surge_response
-            steering_effect = clamp(abs(speed) / 3.5, 0.30, 1.0)
-            yaw_rate += (0.36 * steering_effect * rudder - yaw_rate) * yaw_response
+            steering_speed = max(abs(speed), self.min_steering_speed)
+            speed_sign = -1.0 if speed < -0.05 else 1.0
+            current_T = self.nomoto_T * self.boat_length / steering_speed
+            current_K = self.nomoto_K * speed_sign * steering_speed / self.boat_length
+            yaw_response = 1.0 - math.exp(-dt / current_T)
+            yaw_rate += (current_K * rudder - yaw_rate) * yaw_response
             travel_yaw = yaw + 0.5 * yaw_rate * dt
             end = (position[0] + speed * dt * math.cos(travel_yaw),
                    position[1] + speed * dt * math.sin(travel_yaw))

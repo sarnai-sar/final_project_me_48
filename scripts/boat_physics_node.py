@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import random
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -74,6 +75,8 @@ class BoatPhysicsNode(Node):
         self.declare_parameter('time_scale', 10.0)
         self.declare_parameter('nomoto_K', 0.36)
         self.declare_parameter('nomoto_T', 1.35)
+        self.declare_parameter('boat_length_m', 18.0)
+        self.declare_parameter('min_steering_speed_mps', 3.0)
         self.declare_parameter('surge_tau', 1.5)
         self.declare_parameter('max_speed_mps', 12.5)
         self.declare_parameter('min_speed_mps', -3.0)
@@ -85,6 +88,10 @@ class BoatPhysicsNode(Node):
         self.time_scale = max(0.1, float(self.get_parameter('time_scale').value))
         self.K = float(self.get_parameter('nomoto_K').value)
         self.T = max(0.05, float(self.get_parameter('nomoto_T').value))
+        self.boat_length = max(0.1, float(self.get_parameter('boat_length_m').value))
+        self.min_steering_speed = max(
+            0.1, float(self.get_parameter('min_steering_speed_mps').value)
+        )
         self.tau_u = max(0.05, float(self.get_parameter('surge_tau').value))
         self.max_u = float(self.get_parameter('max_speed_mps').value)
         self.min_u = float(self.get_parameter('min_speed_mps').value)
@@ -305,9 +312,19 @@ class BoatPhysicsNode(Node):
             du = (boat.u_cmd - boat.u) / self.tau_u
             boat.u += du * dt_sim
 
-            speed_factor = min(1.0, max(0.30, abs(boat.u) / 3.5))
-            dr = (self.K * speed_factor * boat.delta_cmd - boat.r) / self.T
+            steering_speed = max(abs(boat.u), self.min_steering_speed)
+            speed_sign = -1.0 if boat.u < -0.05 else 1.0
+            current_T = self.T * self.boat_length / steering_speed
+            current_K = self.K * speed_sign * steering_speed / self.boat_length
+            dr = (current_K * boat.delta_cmd - boat.r) / current_T
             boat.r += dr * dt_sim
+
+            # Add some random noise to the boat's position and yaw to simulate environmental effects
+            noise_speed_factor = min(abs(boat.u) / 1.0, 1.0)
+            boat.r += math.sqrt(dt_sim) * random.gauss(
+                0.0, math.radians(0.15) * noise_speed_factor
+            )
+            boat.u += math.sqrt(dt_sim) * random.gauss(0.0, 0.05)
 
             previous_position = (boat.x, boat.y)
             boat.yaw = wrap_angle(boat.yaw + boat.r * dt_sim)
