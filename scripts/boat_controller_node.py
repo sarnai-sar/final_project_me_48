@@ -41,6 +41,7 @@ class BoatControllerNode(Node):
         self.declare_parameter('nomoto_T', 1.35)
         self.declare_parameter('boat_length_m', 18.0)
         self.declare_parameter('min_steering_speed_mps', 3.0)
+        self.declare_parameter('min_forward_speed_mps', 2.0)
         self.declare_parameter('kp_heading', 2.8)
         self.declare_parameter('kd_yaw', 0.70)
         self.declare_parameter('shore_clearance_m', SHORE_CLEARANCE_M)
@@ -53,6 +54,9 @@ class BoatControllerNode(Node):
         self.boat_length = max(0.1, float(self.get_parameter('boat_length_m').value))
         self.min_steering_speed = max(
             0.1, float(self.get_parameter('min_steering_speed_mps').value)
+        )
+        self.min_forward_speed = max(
+            0.0, float(self.get_parameter('min_forward_speed_mps').value)
         )
         self.kp_yaw = float(self.get_parameter('kp_heading').value)
         self.kd_yaw = float(self.get_parameter('kd_yaw').value)
@@ -101,7 +105,14 @@ class BoatControllerNode(Node):
         except json.JSONDecodeError:
             pass
 
-    def _cargo_collision_time(self, start, motion, heading, throttle, cargo_hulls, target_id):
+    def _forward_speed_command(self, throttle, yaw_error, allow_minimum):
+        forward_speed = throttle * max(0.0, math.cos(yaw_error))
+        if allow_minimum and throttle > 0.0:
+            return min(throttle, max(self.min_forward_speed, forward_speed))
+        return forward_speed
+
+    def _cargo_collision_time(self, start, motion, heading, throttle, cargo_hulls,
+                              target_id, allow_minimum=False):
         yaw, speed, yaw_rate, time_scale = motion
         position = start
         step = 0.1
@@ -109,7 +120,7 @@ class BoatControllerNode(Node):
         surge_response = 1.0 - math.exp(-dt / 1.5)
         for index in range(15):
             turn = wrap_angle(heading - yaw)
-            command = throttle * max(0.0, math.cos(turn))
+            command = self._forward_speed_command(throttle, turn, allow_minimum)
             rudder = clamp(self.kp_yaw * turn - self.kd_yaw * yaw_rate,
                            -self.max_rudder, self.max_rudder)
             speed += (command - speed) * surge_response
@@ -140,7 +151,7 @@ class BoatControllerNode(Node):
         return math.inf
 
     def _safe_heading(self, start, nominal_yaw, lookahead, shore_margin,
-                      motion, throttle, cargo_hulls, target_id):
+                      motion, throttle, cargo_hulls, target_id, allow_minimum):
         headings = []
         for offset in (0, -10, 10, -20, 20, -35, 35, -55, 55, -80, 80, -110, 110):
             heading = wrap_angle(nominal_yaw + math.radians(offset))
@@ -149,24 +160,26 @@ class BoatControllerNode(Node):
             if self.water_routes.clear(start, end, shore_margin):
                 headings.append((heading, 1.0 - 0.004 * abs(offset)))
         if not headings:
-            return nominal_yaw, 0.0, False
+            return nominal_yaw, 0.0, False, False
         if not cargo_hulls:
             heading, scale = headings[0]
-            return heading, scale, True
+            return heading, scale, True, allow_minimum
 
-        # Test both proceeding and yielding. A stopped boat can still be struck.
-        best_heading, best_scale, longest_time = nominal_yaw, 0.0, -1.0
-        for speed_scale in (1.0, 0.55, 0.0):
-            for heading, turn_scale in headings:
-                scale = speed_scale * turn_scale
-                collision_time = self._cargo_collision_time(
-                    start, motion, heading, throttle * scale, cargo_hulls, target_id
-                )
-                if collision_time == math.inf:
-                    return heading, scale, True
-                if collision_time > longest_time:
-                    best_heading, best_scale, longest_time = heading, scale, collision_time
-        return best_heading, best_scale, False
+        # If the minimum-speed maneuver is unsafe, retry without the floor.
+        for use_minimum in ((True, False) if allow_minimum else (False,)):
+            best_heading, best_scale, longest_time = nominal_yaw, 0.0, -1.0
+            for speed_scale in (1.0, 0.55, 0.0):
+                for heading, turn_scale in headings:
+                    scale = speed_scale * turn_scale
+                    collision_time = self._cargo_collision_time(
+                        start, motion, heading, throttle * scale, cargo_hulls, target_id,
+                        use_minimum,
+                    )
+                    if collision_time == math.inf:
+                        return heading, scale, True, use_minimum
+                    if collision_time > longest_time:
+                        best_heading, best_scale, longest_time = heading, scale, collision_time
+        return best_heading, best_scale, False, False
 
     def _control_loop(self):
         if not self.world_state or not self.assignments:
@@ -339,14 +352,16 @@ class BoatControllerNode(Node):
             u_cmd = min(self.max_speed, 7.5)
             lookahead = 45.0
         if u_cmd > 0.0:
-            desired_yaw, clear_scale, safe = self._safe_heading(
+            desired_yaw, clear_scale, safe, use_minimum = self._safe_heading(
                 position, nominal_yaw, lookahead, shore_margin,
                 motion, u_cmd, cargo_hulls, target_id,
+                allow_minimum=not terminal and not final_approach,
             )
             u_cmd *= clear_scale
             dock_ready = dock_ready and terminal and len(path) == 1 and clear_scale == 1.0 and safe
         else:
             desired_yaw = nominal_yaw
+            use_minimum = False
 
         # Check available room along the current heading before applying more thrust.
         braking_distance = abs(speed) * 2.0 + 2.0
@@ -356,7 +371,7 @@ class BoatControllerNode(Node):
             dock_ready = False
 
         yaw_err = wrap_angle(desired_yaw - byaw)
-        cmd.x = u_cmd * max(0.0, math.cos(yaw_err))
+        cmd.x = self._forward_speed_command(u_cmd, yaw_err, use_minimum)
         cmd.y = clamp(
             self.kp_yaw * yaw_err - self.kd_yaw * body_yaw_rate,
             -self.max_rudder, self.max_rudder,
