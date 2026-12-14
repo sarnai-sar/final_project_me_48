@@ -6,8 +6,14 @@ find_package(ament_cmake REQUIRED)
 # Python-Nodes ausfuehrbar installieren
 install(PROGRAMS
   scripts/traffic_manager_node.py
+  scripts/boat_physics_node.py
+  scripts/mapping_node.py
+  scripts/mission_planner_node.py
+  scripts/boat_controller_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
+
+install(FILES scripts/pilot_navigation.py DESTINATION lib/${PROJECT_NAME})
 
 # Welten, Modelle und Launch-Dateien installieren
 install(DIRECTORY
