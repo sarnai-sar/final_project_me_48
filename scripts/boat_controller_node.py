@@ -15,9 +15,9 @@ from pilot_navigation import (
     STATION_APPROACH_RADIUS_M,
     STATION_BOARD_RADIUS_M,
     STATION_STOP_RADIUS_M,
-    STATIONS,
     OrientedBox2D,
     WaterRoutes,
+    build_fleet_stations,
     intercept_seconds,
 )
 
@@ -42,6 +42,7 @@ class BoatControllerNode(Node):
         self.declare_parameter('shore_clearance_m', SHORE_CLEARANCE_M)
 
         self.fleet_ids = list(self.get_parameter('fleet_ids').value)
+        self.stations = build_fleet_stations(self.fleet_ids)
         self.max_speed = float(self.get_parameter('max_cruise_speed_mps').value)
         self.max_rudder = float(self.get_parameter('max_rudder_rad').value)
         self.kp_yaw = float(self.get_parameter('kp_heading').value)
@@ -91,14 +92,15 @@ class BoatControllerNode(Node):
         except json.JSONDecodeError:
             pass
 
-    def _cargo_collision_time(self, start, motion, heading, throttle, cargo_hulls, target_id):
+    def _cargo_collision_time(self, start, motion, heading, throttle, cargo_hulls, target_id, terminal=False):
         yaw, speed, yaw_rate, time_scale = motion
         position = start
         step = 0.1
         dt = step * time_scale
         surge_response = 1.0 - math.exp(-dt / 1.5)
         yaw_response = 1.0 - math.exp(-dt / 1.35)
-        for index in range(15):
+        horizon_steps = 8 if terminal else 15
+        for index in range(horizon_steps):
             turn = wrap_angle(heading - yaw)
             command = throttle * max(0.0, math.cos(turn))
             rudder = clamp(self.kp_yaw * turn - self.kd_yaw * yaw_rate,
@@ -113,7 +115,10 @@ class BoatControllerNode(Node):
             for ship in cargo_hulls:
                 relative_start = ship.relative(position, index * step)
                 relative_end = ship.relative(end, (index + 1) * step)
-                margin = 0.45 if ship.ship_id == target_id else 3.0
+                if ship.ship_id == target_id:
+                    margin = 0.20 if terminal else 0.45
+                else:
+                    margin = 3.0
                 a = ship.pilot_exclusion(yaw, margin)
                 b = ship.pilot_exclusion(yaw + yaw_rate * dt, margin)
                 exclusion = OrientedBox2D(a.cx, a.cy, max(a.hx, b.hx), max(a.hy, b.hy), a.yaw)
@@ -127,12 +132,14 @@ class BoatControllerNode(Node):
         return math.inf
 
     def _safe_heading(self, start, nominal_yaw, lookahead, shore_margin,
-                      motion, throttle, cargo_hulls, target_id):
+                      motion, throttle, cargo_hulls, target_id, terminal=False):
         headings = []
+        # Cap the shoreline ray check so wide buffers never block open-water transit
+        shore_ray = min(lookahead, 45.0)
         for offset in (0, -10, 10, -20, 20, -35, 35, -55, 55, -80, 80, -110, 110):
             heading = wrap_angle(nominal_yaw + math.radians(offset))
-            end = (start[0] + lookahead * math.cos(heading),
-                   start[1] + lookahead * math.sin(heading))
+            end = (start[0] + shore_ray * math.cos(heading),
+                   start[1] + shore_ray * math.sin(heading))
             if self.water_routes.clear(start, end, shore_margin):
                 headings.append((heading, 1.0 - 0.004 * abs(offset)))
         if not headings:
@@ -147,7 +154,7 @@ class BoatControllerNode(Node):
             for heading, turn_scale in headings:
                 scale = speed_scale * turn_scale
                 collision_time = self._cargo_collision_time(
-                    start, motion, heading, throttle * scale, cargo_hulls, target_id
+                    start, motion, heading, throttle * scale, cargo_hulls, target_id, terminal=terminal
                 )
                 if collision_time == math.inf:
                     return heading, scale, True
@@ -208,8 +215,8 @@ class BoatControllerNode(Node):
         berth = float(station['x']), float(station['y'])
         distance_to_berth = math.dist(position, berth)
         near_station = distance_to_berth <= STATION_APPROACH_RADIUS_M
-        own_station = STATIONS[boat['id']]
-        offshore = own_station.offshore_point(self.shore_clearance_m)
+        own_station = self.stations[boat['id']]
+        offshore = own_station.offshore_point(self.shore_clearance_m, self.water_routes)
         goal = berth
         target_id = task['target_ship_id']
         dock_ready = False
@@ -244,16 +251,16 @@ class BoatControllerNode(Node):
                 goal = (bx + 100.0 * math.cos(syaw + side_sign * 1.15),
                         by + 100.0 * math.sin(syaw + side_sign * 1.15))
                 u_cmd = 7.5
-            elif 18.8 <= side_m and -350.0 < rel_along < 35.0 and abs(e_cross) < 95.0:
+            elif 17.5 <= side_m and -350.0 < rel_along < 35.0 and abs(e_cross) < 95.0:
                 terminal = True
                 dock_ready = (
                     abs(e_along) <= 12.0 and abs(e_cross) <= 4.0
                     and abs(wrap_angle(byaw - syaw)) <= math.radians(8.0)
                     and abs(speed - v_ship) <= 0.75
                 )
-                # Keep the lateral correction shallow over the moving-hull forecast.
-                alignment_distance = max(60.0, float(ship['speed']) * 1.8)
-                correction = clamp(math.atan2(e_cross, alignment_distance), -0.35, 0.35)
+                # Use unscaled ship speed (m/s) so lateral closure is responsive on both lanes
+                alignment_distance = max(30.0, v_ship * 4.5)
+                correction = clamp(math.atan2(e_cross, alignment_distance), -0.42, 0.42)
                 desired_yaw = wrap_angle(syaw + correction)
                 u_cmd = clamp(v_ship + 0.11 * e_along, max(1.0, v_ship - 3.0), self.max_speed)
                 goal = (bx + 36.0 * math.cos(desired_yaw), by + 36.0 * math.sin(desired_yaw))
@@ -269,12 +276,16 @@ class BoatControllerNode(Node):
         else:
             u_cmd = self.max_speed
 
+        min_obstacle_dist = min(
+            (box.distance(*position) for box in self.water_routes.boxes),
+            default=self.shore_clearance_m,
+        )
         shore_margin = HULL_CLEARANCE_M + 5.0
         returning = state in ('RETURNING', 'RELOADING', 'IDLE')
         rest_yaw = float(station['yaw'])
         approach_target = berth
         if returning and near_station:
-            entry, entry_yaw = own_station.entry_pose()
+            entry, entry_yaw = own_station.entry_pose(self.water_routes)
             if (distance_to_berth <= STATION_BOARD_RADIUS_M
                     or (math.dist(position, entry) <= STATION_BOARD_RADIUS_M
                         and abs(wrap_angle(byaw - entry_yaw)) <= math.radians(3.0)
@@ -292,7 +303,7 @@ class BoatControllerNode(Node):
         )
         leaving_station = (
             not returning and near_station
-            and not self.water_routes.clear(position, position, self.shore_clearance_m + 15.0)
+            and min_obstacle_dist < self.shore_clearance_m + 15.0
             and self.water_routes.clear(position, offshore, shore_margin)
         )
 
@@ -309,8 +320,12 @@ class BoatControllerNode(Node):
             if returning:
                 goal = offshore
             path = self.water_routes.route(position, goal)
-            if self.water_routes.clear(position, position):
-                shore_margin = self.shore_clearance_m
+            # Smoothly scale shore_margin by actual obstacle distance instead of a binary jump
+            shore_margin = clamp(
+                min_obstacle_dist - 15.0,
+                HULL_CLEARANCE_M + 5.0,
+                self.shore_clearance_m,
+            )
         if not path:
             return False
         wp = path[0]
@@ -320,7 +335,7 @@ class BoatControllerNode(Node):
         motion = byaw, speed, body_yaw_rate, time_scale
         if (u_cmd == 0.0 and cargo_hulls
                 and self._cargo_collision_time(
-                    position, motion, nominal_yaw, 0.0, cargo_hulls, target_id
+                    position, motion, nominal_yaw, 0.0, cargo_hulls, target_id, terminal=terminal
                 ) < math.inf):
             # Yield if a cargo ship will sweep across a boat holding position.
             u_cmd = min(self.max_speed, 7.5)
@@ -328,10 +343,10 @@ class BoatControllerNode(Node):
         if u_cmd > 0.0:
             desired_yaw, clear_scale, safe = self._safe_heading(
                 position, nominal_yaw, lookahead, shore_margin,
-                motion, u_cmd, cargo_hulls, target_id,
+                motion, u_cmd, cargo_hulls, target_id, terminal=terminal,
             )
             u_cmd *= clear_scale
-            dock_ready = dock_ready and terminal and len(path) == 1 and clear_scale == 1.0 and safe
+            dock_ready = dock_ready and terminal and len(path) == 1 and clear_scale >= 0.92 and safe
         else:
             desired_yaw = nominal_yaw
 
