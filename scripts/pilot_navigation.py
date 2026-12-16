@@ -180,12 +180,16 @@ class CargoHull:
                              float(ship['y']) + vy * age - 4.5 * fy, 95.5, 16.0, yaw)
         return cls(ship['id'], hull, vx, vy)
 
-    def pilot_exclusion(self, heading, margin):
-        # Project the 18 m by 6 m pilot footprint onto the cargo hull's axes.
+    def pilot_exclusion(self, heading, margin, bow_extension=0.0):
+        # Project the 18 m by 6 m pilot footprint onto the cargo hull's axes,
+        # and optionally extend the exclusion zone forward of the bow only.
         angle = heading - self.box.yaw
         c, s = abs(math.cos(angle)), abs(math.sin(angle))
-        return OrientedBox2D(self.box.cx, self.box.cy,
-                             self.box.hx + 9.0 * c + 3.0 * s + margin,
+        half_bow = 0.5 * max(0.0, bow_extension)
+        fx, fy = math.cos(self.box.yaw), math.sin(self.box.yaw)
+        return OrientedBox2D(self.box.cx + half_bow * fx,
+                             self.box.cy + half_bow * fy,
+                             self.box.hx + half_bow + 9.0 * c + 3.0 * s + margin,
                              self.box.hy + 9.0 * s + 3.0 * c + margin,
                              self.box.yaw)
 

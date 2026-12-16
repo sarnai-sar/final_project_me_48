@@ -99,7 +99,7 @@ class BoatControllerNode(Node):
         dt = step * time_scale
         surge_response = 1.0 - math.exp(-dt / 1.5)
         yaw_response = 1.0 - math.exp(-dt / 1.35)
-        horizon_steps = 8 if terminal else 15
+        horizon_steps = 8 if terminal else 26
         for index in range(horizon_steps):
             turn = wrap_angle(heading - yaw)
             command = throttle * max(0.0, math.cos(turn))
@@ -116,11 +116,13 @@ class BoatControllerNode(Node):
                 relative_start = ship.relative(position, index * step)
                 relative_end = ship.relative(end, (index + 1) * step)
                 if ship.ship_id == target_id:
-                    margin = 0.20 if terminal else 0.45
+                    margin = 0.20 if terminal else 2.5
+                    bow_ext = 0.0 if terminal else 220.0
                 else:
-                    margin = 3.0
-                a = ship.pilot_exclusion(yaw, margin)
-                b = ship.pilot_exclusion(yaw + yaw_rate * dt, margin)
+                    margin = 4.5
+                    bow_ext = 280.0
+                a = ship.pilot_exclusion(yaw, margin, bow_extension=bow_ext)
+                b = ship.pilot_exclusion(yaw + yaw_rate * dt, margin, bow_extension=bow_ext)
                 exclusion = OrientedBox2D(a.cx, a.cy, max(a.hx, b.hx), max(a.hy, b.hy), a.yaw)
                 contact = exclusion.entry_fraction(relative_start, relative_end)
                 if contact is not None:
@@ -130,6 +132,30 @@ class BoatControllerNode(Node):
             position = end
             yaw = wrap_angle(yaw + yaw_rate * dt)
         return math.inf
+
+    def _stern_pass_bias(self, start, heading, cargo_hulls, target_id, terminal):
+        """Prefer passing astern of nearby cargo vessels rather than crossing ahead of the bow."""
+        if terminal or not cargo_hulls:
+            return 0.0
+        hx, hy = math.cos(heading), math.sin(heading)
+        bias = 0.0
+        for ship in cargo_hulls:
+            if ship.ship_id == target_id:
+                continue
+            dx = ship.box.cx - start[0]
+            dy = ship.box.cy - start[1]
+            dist = math.hypot(dx, dy)
+            if dist > 650.0 or dist < 1.0:
+                continue
+            v_norm = math.hypot(ship.vx, ship.vy)
+            if v_norm < 0.1:
+                continue
+            svx, svy = ship.vx / v_norm, ship.vy / v_norm
+            # Positive dot product with -sv means heading points astern of the ship's motion
+            astern_align = -(hx * svx + hy * svy)
+            weight = (650.0 - dist) / 650.0
+            bias += 0.06 * weight * astern_align
+        return bias
 
     def _safe_heading(self, start, nominal_yaw, lookahead, shore_margin,
                       motion, throttle, cargo_hulls, target_id, terminal=False):
@@ -141,17 +167,22 @@ class BoatControllerNode(Node):
             end = (start[0] + shore_ray * math.cos(heading),
                    start[1] + shore_ray * math.sin(heading))
             if self.water_routes.clear(start, end, shore_margin):
-                headings.append((heading, 1.0 - 0.004 * abs(offset)))
+                base_scale = 1.0 - 0.004 * abs(offset)
+                bias = self._stern_pass_bias(start, heading, cargo_hulls, target_id, terminal)
+                headings.append((heading, base_scale, base_scale + bias))
         if not headings:
             return nominal_yaw, 0.0, False
         if not cargo_hulls:
-            heading, scale = headings[0]
+            heading, scale, _ = headings[0]
             return heading, scale, True
+
+        # Order candidate headings so stern-passing routes are evaluated first
+        ordered_headings = sorted(headings, key=lambda item: item[2], reverse=True)
 
         # Test both proceeding and yielding. A stopped boat can still be struck.
         best_heading, best_scale, longest_time = nominal_yaw, 0.0, -1.0
         for speed_scale in (1.0, 0.55, 0.0):
-            for heading, turn_scale in headings:
+            for heading, turn_scale, _ in ordered_headings:
                 scale = speed_scale * turn_scale
                 collision_time = self._cargo_collision_time(
                     start, motion, heading, throttle * scale, cargo_hulls, target_id, terminal=terminal
@@ -228,7 +259,7 @@ class BoatControllerNode(Node):
                 continue
             age = clamp(now - obstacle['sample_time'], 0.0, 0.45)
             hull = CargoHull.at_sample_age(obstacle, age)
-            reach = 1.5 * (self.max_speed * time_scale + math.hypot(hull.vx, hull.vy)) + 125.0
+            reach = 2.6 * (self.max_speed * time_scale + math.hypot(hull.vx, hull.vy)) + 320.0
             if math.hypot(hull.box.cx - bx, hull.box.cy - by) <= reach:
                 cargo_hulls.append(hull)
 
