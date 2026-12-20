@@ -8,7 +8,7 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from pilot_navigation import STATION_BOARD_RADIUS_M, STATIONS, intercept_seconds
+from pilot_navigation import STATION_BOARD_RADIUS_M, build_fleet_stations, intercept_seconds
 
 
 @dataclass
@@ -17,31 +17,37 @@ class BoatMission:
     station_x: float
     station_y: float
     station_yaw: float
-    outbound_direction: str
+    outbound_direction: str = ''
     captains_onboard: int = 1
     max_captains: int = 2
     state: str = 'IDLE'  # IDLE, APPROACHING, TRANSFERRING, DEPARTING, RETURNING, RELOADING
     mission_type: str = 'NONE'  # BOARD_CAPTAIN (drop onto ship), DISEMBARK_CAPTAIN (pick up from ship), SHORE_PICKUP
     target_ship_id: str | None = None
     dock_side: str = 'port_dock'
+    approach_start_time: float = 0.0
+    best_approach_dist: float = math.inf
+    last_progress_time: float = 0.0
     transfer_start_time: float = 0.0
     depart_start_time: float = 0.0
     reload_start_time: float = 0.0
 
 
 class MissionPlannerNode(Node):
-    """Assign outbound deliveries and recover pilots from tracked inbound ships."""
+    """Assign outbound deliveries and recover pilots from tracked ships."""
 
     def __init__(self):
         super().__init__('mission_planner_node')
 
+        self.declare_parameter('fleet_ids', ['pilot_boat_1', 'pilot_boat_2'])
         self.declare_parameter('transfer_dwell_real_sec', 4.0)
         self.declare_parameter('depart_clear_real_sec', 3.0)
         self.declare_parameter('shore_reload_real_sec', 3.5)
         self.declare_parameter('min_remaining_route_m', 1800.0)
         self.declare_parameter('pickup_window_m', 6500.0)
         self.declare_parameter('transit_midpoint_m', 9500.0)
+        self.declare_parameter('approach_stall_timeout_sec', 18.0)
 
+        self.fleet_ids = list(self.get_parameter('fleet_ids').value)
         self.transfer_dwell_sec = float(
             self.get_parameter('transfer_dwell_real_sec').value
         )
@@ -58,11 +64,20 @@ class MissionPlannerNode(Node):
         self.transit_midpoint_m = float(
             self.get_parameter('transit_midpoint_m').value
         )
+        self.approach_stall_timeout_sec = float(
+            self.get_parameter('approach_stall_timeout_sec').value
+        )
 
+        stations = build_fleet_stations(self.fleet_ids)
         self.missions = {
-            boat_id: BoatMission(boat_id, station.x, station.y, station.yaw,
-                                 station.outbound_direction)
-            for boat_id, station in STATIONS.items()
+            boat_id: BoatMission(
+                boat_id,
+                station.x,
+                station.y,
+                station.yaw,
+                station.outbound_direction,
+            )
+            for boat_id, station in stations.items()
         }
 
         self.boarded_ships: set[str] = set()
@@ -116,21 +131,23 @@ class MissionPlannerNode(Node):
             if remaining < self.min_remaining_m:
                 continue
 
-            outbound = ship['direction'] == mission.outbound_direction
-            if outbound:
-                if (mission.captains_onboard == 0 or sid in self.boarded_ships
-                        or not ship.get('needs_pilot', True)
-                        or float(ship['progress_m']) >= self.transit_midpoint_m):
-                    continue
+            if (
+                mission.captains_onboard > 0
+                and sid not in self.boarded_ships
+                and ship.get('needs_pilot', True)
+                and float(ship['progress_m']) < self.transit_midpoint_m
+            ):
                 need = 'BOARD_CAPTAIN'
                 priority = 1
-            else:
-                if (mission.captains_onboard >= mission.max_captains
-                        or sid not in self.ships_with_captain
-                        or remaining > self.pickup_window_m):
-                    continue
+            elif (
+                mission.captains_onboard < mission.max_captains
+                and sid in self.ships_with_captain
+                and remaining <= self.pickup_window_m
+            ):
                 need = 'DISEMBARK_CAPTAIN'
                 priority = 0
+            else:
+                continue
 
             # Both lanes in the current world have the other lane to port.
             dock = ship['starboard_dock']
@@ -207,6 +224,11 @@ class MissionPlannerNode(Node):
                     mission.dock_side = side
                     mission.mission_type = need
                     mission.state = 'APPROACHING'
+                    mission.approach_start_time = now
+                    mission.last_progress_time = now
+                    mission.best_approach_dist = math.hypot(
+                        float(ship['x']) - bx, float(ship['y']) - by
+                    )
                     reserved_ids.add(ship['id'])
                     self.get_logger().info(
                         f'[{bid} | captains={mission.captains_onboard}] '
@@ -221,6 +243,22 @@ class MissionPlannerNode(Node):
                     )
 
             elif mission.state == 'APPROACHING':
+                target = ships_by_id.get(mission.target_ship_id)
+                if target is not None:
+                    dist = math.hypot(float(target['x']) - bx, float(target['y']) - by)
+                    if dist + 25.0 < mission.best_approach_dist:
+                        mission.best_approach_dist = dist
+                        mission.last_progress_time = now
+                    elif now - mission.last_progress_time >= self.approach_stall_timeout_sec:
+                        self.get_logger().warn(
+                            f'[{bid}] Approach to {mission.target_ship_id} stalled -> Releasing lock'
+                        )
+                        reserved_ids.discard(mission.target_ship_id)
+                        mission.target_ship_id = None
+                        mission.mission_type = 'NONE'
+                        mission.state = 'RETURNING'
+                        continue
+
                 if self._docking_confirmed(mission, now):
                     mission.state = 'TRANSFERRING'
                     mission.transfer_start_time = now
@@ -230,6 +268,7 @@ class MissionPlannerNode(Node):
                 if not self._docking_confirmed(mission, now):
                     mission.state = 'APPROACHING'
                     mission.transfer_start_time = 0.0
+                    mission.last_progress_time = now
                 elif now - mission.transfer_start_time >= self.transfer_dwell_sec:
                     finished_id = mission.target_ship_id
                     if mission.mission_type == 'BOARD_CAPTAIN':
@@ -258,9 +297,6 @@ class MissionPlannerNode(Node):
                     mission.state = 'RETURNING'
 
             elif mission.state == 'RETURNING':
-                # En-route opportunism respecting captain count:
-                # - If captains_onboard == 0: can ONLY pick up a captain from an exiting ship (DISEMBARK_CAPTAIN)
-                # - If captains_onboard >= 1: can board an incoming ship or disembark another
                 ship, side, need = self._select_best_ship(
                     mission, boat, cargo_list, reserved_ids
                 )
@@ -269,6 +305,11 @@ class MissionPlannerNode(Node):
                     mission.dock_side = side
                     mission.mission_type = need
                     mission.state = 'APPROACHING'
+                    mission.approach_start_time = now
+                    mission.last_progress_time = now
+                    mission.best_approach_dist = math.hypot(
+                        float(ship['x']) - bx, float(ship['y']) - by
+                    )
                     reserved_ids.add(ship['id'])
                     self.get_logger().info(
                         f'[{bid} | captains={mission.captains_onboard}] '

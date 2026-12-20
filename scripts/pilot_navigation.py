@@ -10,28 +10,97 @@ class Station:
     x: float
     y: float
     yaw: float
-    outbound_direction: str
-    water_side: int
+    outbound_direction: str = ''
+    water_side: int = -1
 
-    def offshore_point(self, shore_clearance_m):
-        distance = self.water_side * (shore_clearance_m + 30.0)
-        return (self.x - distance * math.sin(self.yaw),
-                self.y + distance * math.cos(self.yaw))
+    def _fallback_seaward(self) -> tuple[float, float]:
+        return (-self.water_side * math.sin(self.yaw),
+                self.water_side * math.cos(self.yaw))
 
-    def entry_pose(self):
-        # The last 40 m form a shallow approach from astern of the berth.
-        fx, fy = math.cos(self.yaw), math.sin(self.yaw)
-        length, offset = 40.0, 8.0
-        position = (self.x - length * fx - self.water_side * offset * fy,
-                    self.y - length * fy + self.water_side * offset * fx)
-        return position, self.yaw - self.water_side * math.atan2(offset, length)
+    def seaward_direction(
+        self,
+        water_routes=None,
+        shore_clearance_m: float = 130.0,
+        hull_margin: float = 15.0,
+    ) -> tuple[float, float]:
+        """Automatically find the unobstructed unit vector deepest into open water."""
+        if water_routes is None or not getattr(water_routes, 'boxes', None):
+            return self._fallback_seaward()
+
+        origin = (self.x, self.y)
+        offshore_dist = shore_clearance_m + 30.0
+        entry_dist = 40.0
+
+        best_score = -math.inf
+        best_vec = self._fallback_seaward()
+
+        for deg in range(0, 360, 10):
+            ang = math.radians(deg)
+            ux, uy = math.cos(ang), math.sin(ang)
+            entry_pt = (self.x + entry_dist * ux, self.y + entry_dist * uy)
+            offshore_pt = (self.x + offshore_dist * ux, self.y + offshore_dist * uy)
+
+            if not water_routes.clear(origin, entry_pt, hull_margin):
+                continue
+            if not water_routes.clear(origin, offshore_pt, hull_margin):
+                continue
+            if not water_routes.clear(offshore_pt, offshore_pt, shore_clearance_m + 30.0):
+                continue
+
+            far_pt = (self.x + (offshore_dist + 80.0) * ux,
+                      self.y + (offshore_dist + 80.0) * uy)
+            min_clearance = min(
+                box.distance(*far_pt) for box in water_routes.boxes
+            )
+            if min_clearance > best_score:
+                best_score = min_clearance
+                best_vec = (ux, uy)
+
+        return best_vec
+
+    def offshore_point(self, shore_clearance_m, water_routes=None):
+        ux, uy = self.seaward_direction(water_routes, shore_clearance_m=shore_clearance_m)
+        distance = shore_clearance_m + 30.0
+        return (self.x + distance * ux, self.y + distance * uy)
+
+    def entry_pose(self, water_routes=None):
+        # Place the 40 m final approach point on the unobstructed seaward side of the berth,
+        # oriented directly toward the berth so it never lands behind a pier or wall.
+        ux, uy = self.seaward_direction(water_routes)
+        length = 40.0
+        position = (self.x + length * ux, self.y + length * uy)
+        approach_yaw = math.atan2(-uy, -ux)
+        return position, approach_yaw
 
 
-# Model origins 5 m seaward of fatih_shore_vis and harem_shore_vis.
-STATIONS = {
-    'pilot_boat_1': Station(-450.0, -1219.45, 0.06, 'northbound', -1),
-    'pilot_boat_2': Station(1887.47, -200.0, 1.48, 'southbound', 1),
-}
+# Central Kiyi Emniyeti Pilot Station reference berth (Kadikoy harbor)
+BASE_STATION_X = 3095.0
+BASE_STATION_Y = -4242.0
+BASE_STATION_YAW = math.pi
+BERTH_SPACING_M = 26.0
+
+
+def build_fleet_stations(
+    fleet_ids: list[str] | tuple[str, ...],
+    base_x: float = BASE_STATION_X,
+    base_y: float = BASE_STATION_Y,
+    base_yaw: float = BASE_STATION_YAW,
+    spacing_m: float = BERTH_SPACING_M,
+) -> dict[str, Station]:
+    """Dynamically generate spaced berths along the station quay for any fleet size."""
+    stations: dict[str, Station] = {}
+    for idx, boat_id in enumerate(fleet_ids):
+        stations[boat_id] = Station(
+            x=base_x,
+            y=base_y - idx * spacing_m,
+            yaw=base_yaw,
+            outbound_direction='',
+            water_side=1,
+        )
+    return stations
+
+
+STATIONS = build_fleet_stations(['pilot_boat_1', 'pilot_boat_2'])
 
 # The pilot boat's planar hull fits in a 10 m circle around its model origin.
 HULL_CLEARANCE_M = 10.0
@@ -111,12 +180,16 @@ class CargoHull:
                              float(ship['y']) + vy * age - 4.5 * fy, 95.5, 16.0, yaw)
         return cls(ship['id'], hull, vx, vy)
 
-    def pilot_exclusion(self, heading, margin):
-        # Project the 18 m by 6 m pilot footprint onto the cargo hull's axes.
+    def pilot_exclusion(self, heading, margin, bow_extension=0.0):
+        # Project the 18 m by 6 m pilot footprint onto the cargo hull's axes,
+        # and optionally extend the exclusion zone forward of the bow only.
         angle = heading - self.box.yaw
         c, s = abs(math.cos(angle)), abs(math.sin(angle))
-        return OrientedBox2D(self.box.cx, self.box.cy,
-                             self.box.hx + 9.0 * c + 3.0 * s + margin,
+        half_bow = 0.5 * max(0.0, bow_extension)
+        fx, fy = math.cos(self.box.yaw), math.sin(self.box.yaw)
+        return OrientedBox2D(self.box.cx + half_bow * fx,
+                             self.box.cy + half_bow * fy,
+                             self.box.hx + half_bow + 9.0 * c + 3.0 * s + margin,
                              self.box.hy + 9.0 * s + 3.0 * c + margin,
                              self.box.yaw)
 
