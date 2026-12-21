@@ -13,7 +13,7 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
 )
 
-install(FILES scripts/pilot_navigation.py DESTINATION lib/${PROJECT_NAME})
+install(FILES scripts/pilot_navigation.py scripts/boat_dynamics.py scripts/captain_status.py scripts/approach_progress.py scripts/run_events.py DESTINATION lib/${PROJECT_NAME})
 
 # Welten, Modelle und Launch-Dateien installieren
 install(DIRECTORY
