@@ -107,7 +107,23 @@ HULL_CLEARANCE_M = 10.0
 SHORE_CLEARANCE_M = 130.0
 STATION_APPROACH_RADIUS_M = 250.0
 STATION_STOP_RADIUS_M = 0.65
-STATION_BOARD_RADIUS_M = 1.25
+# The model is 18 m long; a returning boat can be secured without forcing
+# its center to reach a single point or aligning its heading in place.
+# The lateral half-width is smaller than half the spare clearance between
+# adjacent berths: 26 - 2*10 - 2*2.5 = 1 m. No snap or yaw change is needed.
+STATION_CAPTURE_ALONG_M = 6.0
+STATION_CAPTURE_ACROSS_M = 2.5
+
+
+def station_capture_contains(x, y, station_x, station_y, station_yaw):
+    """Check the shared mooring envelope in the fixed berth frame."""
+    dx, dy = x - station_x, y - station_y
+    forward_x, forward_y = math.cos(station_yaw), math.sin(station_yaw)
+    along = dx * forward_x + dy * forward_y
+    across = -dx * forward_y + dy * forward_x
+    # Tolerance only for floating point roundoff at rectangle corners.
+    return (abs(along) <= STATION_CAPTURE_ALONG_M + 1e-9
+            and abs(across) <= STATION_CAPTURE_ACROSS_M + 1e-9)
 
 
 @dataclass(frozen=True)
@@ -132,6 +148,16 @@ class OrientedBox2D:
         if dx <= 0 and dy <= 0:
             return max(dx, dy)
         return math.hypot(max(0.0, dx), max(0.0, dy))
+
+    def inflation_clearance(self, x, y):
+        """Largest symmetric box-axis inflation that leaves this point outside.
+
+        This is the signed clearance used by entry_fraction, which inflates
+        both half extents independently. Euclidean distance is larger at a
+        corner and must not be used to choose that rectangular margin.
+        """
+        lx, ly = self.local(x, y)
+        return max(abs(lx) - self.hx, abs(ly) - self.hy)
 
     def intersects(self, start, end, margin=0.0):
         return self.entry_fraction(start, end, margin) is not None

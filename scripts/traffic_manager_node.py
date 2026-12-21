@@ -5,11 +5,16 @@ import random
 import subprocess
 import time
 from dataclasses import dataclass
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from ament_index_python.packages import get_package_share_directory
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
+
+from captain_status import advance_captain_status
+from run_events import RunEvents
+from collections import Counter
 
 # Native Gazebo Harmonic Python bindings for smooth 25 Hz pose updates without CLI overhead
 try:
@@ -46,12 +51,28 @@ class CargoShip:
     y: float
     progress_m: float
     spawn_time: float
-    needs_pilot: bool = True
+    captains_needed: int = 1
+    captains_onboard: int = 0
+
+    @property
+    def needs_pilot(self) -> bool:
+        """Legacy telemetry alias; the two integer fields are authoritative."""
+        return bool(self.captains_needed)
+
+
+@dataclass
+class PendingSpawn:
+    ship: CargoShip
+    requested_at: float
+    future: Future
 
 
 class TrafficManagerNode(Node):
     def __init__(self):
         super().__init__('traffic_manager_node')
+        self.events = RunEvents('traffic_manager_node', start_run=True)
+        self.event_counts = Counter()
+        self.get_logger().info(f'Event log: {self.events.path or self.events.error}')
 
         pkg_share = get_package_share_directory('final_project_me_48')
         default_sdf_path = os.path.join(pkg_share, 'models', 'cargo_ship', 'model.sdf')
@@ -60,8 +81,9 @@ class TrafficManagerNode(Node):
         self.declare_parameter('world_name', 'bosporus_south_entrance')
         self.declare_parameter('model_sdf_path', default_sdf_path)
         self.declare_parameter('time_scale', 10.0)      # !!!!! the time factor
-        self.declare_parameter('base_spawn_interval_sec', 360.0)  # 6 min real-time mean interval
-        self.declare_parameter('base_spawn_jitter_sec', 60.0)     # +/- 1 min random variation
+        self.declare_parameter('base_spawn_interval_sec', 600.0)  # 60 wall seconds at 10x
+        self.declare_parameter('base_spawn_jitter_sec', 60.0)     # +/- 6 wall seconds at 10x
+        self.declare_parameter('traffic_seed', 48)               # repeatable baseline demand
         # Minimum center-to-center separation preserved along the entire route
         # (leaves ~925 m of open water between 175 m hulls for safe pilot boat docking maneuvers)
         self.declare_parameter('min_maneuver_gap_m', 1100.0)
@@ -71,8 +93,9 @@ class TrafficManagerNode(Node):
         self.world_name = self.get_parameter('world_name').value
         self.model_sdf_path = self.get_parameter('model_sdf_path').value
         self.time_scale = max(0.1, float(self.get_parameter('time_scale').value))
-        self.mean_interval = float(self.get_parameter('base_spawn_interval_sec').value) / self.time_scale
-        self.jitter = float(self.get_parameter('base_spawn_jitter_sec').value) / self.time_scale
+        self.mean_interval = max(15.0, float(self.get_parameter('base_spawn_interval_sec').value) / self.time_scale)
+        self.jitter = max(0.0, float(self.get_parameter('base_spawn_jitter_sec').value) / self.time_scale)
+        self.traffic_seed = int(self.get_parameter('traffic_seed').value)
         self.min_maneuver_gap = float(self.get_parameter('min_maneuver_gap_m').value)
         self.min_speed = float(self.get_parameter('base_min_speed_mps').value)
         self.max_speed = float(self.get_parameter('base_max_speed_mps').value)
@@ -120,7 +143,25 @@ class TrafficManagerNode(Node):
         }
 
         self.active_ships: dict[str, CargoShip] = {}
+        # Monotonic event history, received repeatedly from the mission planner.
+        self.boarded_ship_ids: set[str] = set()
+        self.recovered_ship_ids: set[str] = set()
         self.ship_counter = 0
+        # Each lane has a dedicated demand RNG; service timing in the other lane
+        # does not change its requested speeds or intervals.
+        self.speed_rng = {d: random.Random(self.traffic_seed * 4 + i)
+                          for i, d in enumerate(self.routes)}
+        self.interval_rng = {d: random.Random(self.traffic_seed * 4 + i + 2)
+                             for i, d in enumerate(self.routes)}
+        self.desired_speed_by_direction: dict[str, float] = {}
+        self.pending_spawns: dict[str, PendingSpawn] = {}
+        # Only workers wait for the CLI. The ROS executor alone owns all ship
+        # state, publishes telemetry, and reconciles completed futures.
+        self.spawn_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='cargo-create')
+        self.last_telemetry_publish_time = None
+        self.telemetry_count = 0
+        self.max_telemetry_gap_s = 0.0
+        self.max_telemetry_sample_age_s = 0.0
 
         now = time.monotonic()
         self.next_spawn_time = {
@@ -130,20 +171,45 @@ class TrafficManagerNode(Node):
 
         # JSON telemetry publisher for pilot boat planner and monitoring
         self.traffic_pub = self.create_publisher(String, '/traffic/ships', 10)
+        self.create_subscription(
+            String, '/planner/assignments', self._captain_events_cb, 10
+        )
 
         # 25 Hz (dt = 0.04 s) loop for smooth kinematic pose updates
         self.dt = 0.04
         self.tick_count = 0
         self.control_timer = self.create_timer(self.dt, self.update_loop)
 
+        self.events.emit('traffic_config', profile='reduced_demand_async_spawn',
+                         traffic_seed=self.traffic_seed, time_scale=self.time_scale,
+                         spawn_interval_wall_s=self.mean_interval,
+                         spawn_jitter_wall_s=self.jitter,
+                         min_maneuver_gap_m=self.min_maneuver_gap,
+                         base_min_speed_mps=self.min_speed,
+                         base_max_speed_mps=self.max_speed,
+                         motion_hz=25, telemetry_hz=5, spawn_mode='background_worker')
         self.get_logger().info(
             f'TrafficManager active | time_scale={self.time_scale}x | '
             f'Interval={self.mean_interval:.1f}s +/- {self.jitter:.1f}s | '
-            f'Min maneuver gap={self.min_maneuver_gap:.0f}m (constant speed)'
+            f'Min maneuver gap={self.min_maneuver_gap:.0f}m (constant speed) | '
+            f'Async spawn | seed={self.traffic_seed}'
+        )
+
+    def _captain_events_cb(self, msg: String):
+        """Merge completed transfer events; duplicates and older snapshots are harmless."""
+        try:
+            data = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        self.boarded_ship_ids.update(
+            sid for sid in data.get('boarded_ships', []) if sid in self.active_ships
+        )
+        self.recovered_ship_ids.update(
+            sid for sid in data.get('disembarked_ships', []) if sid in self.active_ships
         )
 
     def _schedule_next_spawn(self, direction: str, now: float):
-        delta = max(15.0, self.mean_interval + random.uniform(-self.jitter, self.jitter))
+        delta = max(15.0, self.mean_interval + self.interval_rng[direction].uniform(-self.jitter, self.jitter))
         self.next_spawn_time[direction] = now + delta
         self.get_logger().info(f'Next {direction} ship scheduled in {delta:.1f}s.')
 
@@ -181,7 +247,12 @@ class TrafficManagerNode(Node):
         return round(min(desired_base_speed, max_allowed_speed), 2)
 
     def _spawn_ship(self, direction: str, now: float):
-        desired_base_speed = round(random.uniform(self.min_speed, self.max_speed), 2)
+        if direction in self.pending_spawns:
+            return
+        if direction not in self.desired_speed_by_direction:
+            self.desired_speed_by_direction[direction] = round(
+                self.speed_rng[direction].uniform(self.min_speed, self.max_speed), 2)
+        desired_base_speed = self.desired_speed_by_direction[direction]
         safe_base_speed = self._compute_safe_constant_speed(direction, desired_base_speed)
 
         if safe_base_speed is None:
@@ -196,7 +267,7 @@ class TrafficManagerNode(Node):
 
         req_str = (
             f'sdf_filename: "{self.model_sdf_path}", '
-            f'name: "{ship_id}", '
+            f'name: "{ship_id}", allow_renaming: false, '
             f'pose: {{'
             f'position: {{x: {route.start_x}, y: {route.start_y}, z: {route.start_z}}}, '
             f'orientation: {{x: 0.0, y: 0.0, z: {route.qz}, w: {route.qw}}}'
@@ -212,35 +283,81 @@ class TrafficManagerNode(Node):
             '--req', req_str,
         ]
 
+        ship = CargoShip(
+            ship_id=ship_id, route=route, base_speed=safe_base_speed,
+            effective_speed=effective_speed, x=route.start_x, y=route.start_y,
+            progress_m=0.0, spawn_time=now,
+        )
+        # Explicitly do not wait for result here. At most one pending request
+        # per lane preserves spawn spacing and prevents duplicates.
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0)
-            if 'data: true' in res.stdout:
-                ship = CargoShip(
-                    ship_id=ship_id,
-                    route=route,
-                    base_speed=safe_base_speed,
-                    effective_speed=effective_speed,
-                    x=route.start_x,
-                    y=route.start_y,
-                    progress_m=0.0,
-                    spawn_time=now,
-                    needs_pilot=True,
-                )
-                self.active_ships[ship_id] = ship
-                self._set_pose(ship)
-                self.get_logger().info(
-                    f'Spawned: {ship_id} | Lane: {direction} | '
-                    f'Constant speed: {effective_speed} m/s ({safe_base_speed} m/s real-time)'
-                )
-                self._schedule_next_spawn(direction, now)
-            else:
-                self.get_logger().warn(
-                    f'Spawn waiting for Gazebo (is simulation playing?): {res.stdout.strip()}'
-                )
-                self.next_spawn_time[direction] = now + 5.0
+            future = self.spawn_workers.submit(
+                subprocess.run, cmd, capture_output=True, text=True, timeout=3.0
+            )
         except Exception as exc:
-            self.get_logger().error(f'Spawn error: {exc}')
-            self.next_spawn_time[direction] = now + 5.0
+            self._record_spawn_failure(ship, now, now, 'SUBMIT_FAILED', str(exc))
+            return
+        self.pending_spawns[direction] = PendingSpawn(ship, now, future)
+        self.event_counts['spawn_requested'] += 1
+        self.events.emit('cargo_spawn_request', ship_id=ship_id, direction=direction,
+                         desired_speed_mps=desired_base_speed, speed_mps=safe_base_speed,
+                         pending_count=len(self.pending_spawns))
+
+    def _record_spawn_failure(self, ship, requested_at, now, reason, response):
+        direction = ship.route.direction
+        self.event_counts['spawn_failure'] += 1
+        self.events.emit('cargo_spawn_failure', ship_id=ship.ship_id, direction=direction,
+                         reason=reason, response=response, latency_s=now-requested_at)
+        self.get_logger().warn(
+            f'Spawn failed: {ship.ship_id} | {reason} | retry in 5s'
+        )
+        # Retain the same desired random speed for the next attempt.
+        self.next_spawn_time[direction] = now + 5.0
+
+    def _collect_spawn_results(self, now):
+        """Poll without blocking. Only the ROS thread mutates active_ships."""
+        for direction, pending in list(self.pending_spawns.items()):
+            if not pending.future.done():
+                continue
+            del self.pending_spawns[direction]
+            ship = pending.ship
+            try:
+                result = pending.future.result()  # already complete
+            except Exception as exc:
+                self._record_spawn_failure(ship, pending.requested_at, now,
+                                           type(exc).__name__, str(exc))
+                continue
+            if result.returncode != 0 or 'data: true' not in result.stdout:
+                self._record_spawn_failure(ship, pending.requested_at, now,
+                                           'GAZEBO_CREATE_FAILED',
+                                           (result.stdout + result.stderr).strip())
+                continue
+
+            # Only a positively confirmed new model is exposed to the rest
+            # of the system. Existing ship integration was never suspended.
+            ship.spawn_time = now
+            self.active_ships[ship.ship_id] = ship
+            self.desired_speed_by_direction.pop(direction, None)
+            self.event_counts['spawned'] += 1
+            self.events.emit('cargo_spawn', ship_id=ship.ship_id, direction=direction,
+                             speed_mps=ship.base_speed, x=ship.x, y=ship.y,
+                             captains_needed=1, captains_onboard=0,
+                             latency_s=now-pending.requested_at)
+            self.get_logger().info(
+                f'Spawned: {ship.ship_id} | Lane: {direction} | '
+                f'Constant speed: {ship.effective_speed} m/s '
+                f'({ship.base_speed} m/s real-time) | '
+                f'Async latency={now-pending.requested_at:.3f}s'
+            )
+            # Anchor the interval to the request, not worker completion,
+            # so service latency does not systematically change demand.
+            self._schedule_next_spawn(direction, pending.requested_at)
+
+    def _finish_spawn_workers(self):
+        # Shutdown is the only place a wait is permitted. Each CLI command
+        # has a 3s timeout. Record any in-flight result before the summary.
+        self.spawn_workers.shutdown(wait=True, cancel_futures=True)
+        self._collect_spawn_results(time.monotonic())
 
     def _set_pose(self, ship: CargoShip):
         if self.gz_node is not None:
@@ -286,9 +403,11 @@ class TrafficManagerNode(Node):
         now = time.monotonic()
         self.tick_count += 1
 
-        # 1. Check scheduled spawns for both lanes
+        # 1. Reconcile completed requests, then schedule any newly due lane.
+        # Polling futures never waits for a running subprocess.
+        self._collect_spawn_results(now)
         for direction in ('northbound', 'southbound'):
-            if now >= self.next_spawn_time[direction]:
+            if direction not in self.pending_spawns and now >= self.next_spawn_time[direction]:
                 self._spawn_ship(direction, now)
 
         # 2. Advance active ships at constant speed and update Gazebo poses at 25 Hz
@@ -303,12 +422,30 @@ class TrafficManagerNode(Node):
 
             if ship.progress_m >= ship.route.length_m:
                 self._remove_ship(ship_id)
+                self.event_counts['despawned'] += 1
+                self.events.emit('cargo_despawn', ship_id=ship_id, direction=ship.route.direction,
+                                 captains_needed=ship.captains_needed, captains_onboard=ship.captains_onboard,
+                                 boarded=ship_id in self.boarded_ship_ids,
+                                 recovered=ship_id in self.recovered_ship_ids,
+                                 transit_elapsed_s=now-ship.spawn_time)
                 finished_ids.append(ship_id)
                 continue
 
             self._set_pose(ship)
 
             if publish_telemetry:
+                before = (ship.captains_needed, ship.captains_onboard)
+                after = advance_captain_status(
+                    *before,
+                    boarded=ship_id in self.boarded_ship_ids,
+                    recovered=ship_id in self.recovered_ship_ids,
+                )
+                ship.captains_needed, ship.captains_onboard = after
+                if after != before:
+                    self.events.emit('captain_status_change', ship_id=ship_id, before=before, after=after)
+                    self.get_logger().info(
+                        f'Captain status {ship_id}: {before} -> {after}'
+                    )
                 ship_list_payload.append({
                     'id': ship.ship_id,
                     'direction': ship.route.direction,
@@ -320,11 +457,15 @@ class TrafficManagerNode(Node):
                     'base_speed': ship.base_speed,
                     'progress_m': round(ship.progress_m, 1),
                     'remaining_m': round(ship.route.length_m - ship.progress_m, 1),
+                    'captains_needed': ship.captains_needed,
+                    'captains_onboard': ship.captains_onboard,
                     'needs_pilot': ship.needs_pilot,
                 })
 
         for ship_id in finished_ids:
             del self.active_ships[ship_id]
+            self.boarded_ship_ids.discard(ship_id)
+            self.recovered_ship_ids.discard(ship_id)
 
         # 3. Publish active vessel list as JSON on /traffic/ships
         if publish_telemetry:
@@ -336,6 +477,19 @@ class TrafficManagerNode(Node):
                 'ships': ship_list_payload,
             })
             self.traffic_pub.publish(msg)
+            published_at = time.monotonic()
+            sample_age = published_at - now
+            self.telemetry_count += 1
+            self.max_telemetry_sample_age_s = max(self.max_telemetry_sample_age_s, sample_age)
+            if self.last_telemetry_publish_time is not None:
+                gap = published_at - self.last_telemetry_publish_time
+                self.max_telemetry_gap_s = max(self.max_telemetry_gap_s, gap)
+                if gap > 0.45 or sample_age > 0.45:
+                    self.event_counts['telemetry_gap'] += 1
+                    self.events.emit('traffic_telemetry_gap', gap_s=gap, sample_age_s=sample_age,
+                                     active_count=len(ship_list_payload),
+                                     pending_spawn_count=len(self.pending_spawns))
+            self.last_telemetry_publish_time = published_at
 
 
 def main(args=None):
@@ -346,8 +500,18 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        node._finish_spawn_workers()
+        node.events.emit('traffic_summary', counters=dict(node.event_counts),
+                         telemetry_count=node.telemetry_count,
+                         max_telemetry_gap_s=node.max_telemetry_gap_s,
+                         max_telemetry_sample_age_s=node.max_telemetry_sample_age_s,
+                         active_ships=[{'ship_id': s.ship_id, 'captains_needed': s.captains_needed,
+                                        'captains_onboard': s.captains_onboard, 'progress_m': s.progress_m}
+                                       for s in node.active_ships.values()])
+        node.events.close()
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

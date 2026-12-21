@@ -11,6 +11,7 @@ from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
+from run_events import RunEvents
 
 
 @dataclass
@@ -53,6 +54,7 @@ class MappingNode(Node):
 
     def __init__(self):
         super().__init__('mapping_node')
+        self.events = RunEvents('mapping_node')
 
         pkg_share = get_package_share_directory('final_project_me_48')
         default_world_path = os.path.join(pkg_share, 'worlds', 'bosporus_world.sdf')
@@ -87,6 +89,7 @@ class MappingNode(Node):
         self.map_pub = self.create_publisher(String, '/mapping/world_state', 10)
         self.timer = self.create_timer(0.1, self._publish_world_state)  # 10 Hz
 
+        self.events.emit('map_loaded', obstacle_count=len(self.static_obstacles), fleet_ids=self.fleet_ids)
         self.get_logger().info(
             f'MappingNode active | Loaded {len(self.static_obstacles)} shoreline boxes | '
             f'Tracking fleet={self.fleet_ids}'
@@ -201,6 +204,7 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        node.events.close()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
